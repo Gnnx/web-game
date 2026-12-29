@@ -1,1 +1,118 @@
-# web-game
+# DEAD ZONE — browser zombie survival shooter
+
+A top-down, twin-stick zombie survival game that runs from a single static page.
+No build step, no bundler, no dependencies, no login: serve the folder, open the page, shoot.
+
+![genre](https://img.shields.io/badge/genre-survival%20shooter-ff3b30)
+![deps](https://img.shields.io/badge/dependencies-0-46e07a)
+![canvas](https://img.shields.io/badge/rendering-canvas%202d-4fd1ff)
+
+## Play it
+
+```bash
+node server.js          # http://localhost:8000   (zero-dependency static server included)
+# or
+python3 -m http.server 8000
+```
+
+Then open `http://localhost:8000`. Any static host works (GitHub Pages, Netlify, nginx):
+upload the folder, that is the whole deployment. ES modules need an `http(s)` origin —
+opening `index.html` via `file://` shows a page that tells you to run a server instead of a
+blank screen.
+
+## Controls
+
+| Action | Keyboard / mouse | Touch |
+| --- | --- | --- |
+| Move | `W A S D` / arrows | left thumb stick |
+| Aim | mouse | right thumb stick (auto-aims when released) |
+| Shoot | hold left click | hold right stick |
+| Dash (i-frames) | `Space` / `Shift` | — |
+| Reload | `R` | — |
+| Swap weapon | `Q` / `E` | — |
+| Pause | `Esc` / `P` | ❚❚ button |
+| Mute | `M` | 🔊 button |
+
+On touch devices the game shows virtual sticks automatically (`body.touch`).
+
+## The loop
+
+* **Waves** are built from a points budget: the mix escalates from walkers to runners,
+  spitters, boomers and brutes. Every **5th wave** spawns an aberration boss that charges.
+* **Kills give XP.** Each level pauses the run and offers **3 upgrade cards** from a pool of
+  20 (damage, fire rate, pierce, multishot, crit, incendiary, dragon's breath, lifesteal,
+  nova core, chem trail, dash, scavenger, bandolier, …) with rarities and level caps.
+* **Gear:** M9 sidearm (infinite reserve) plus SMG, breach shotgun, DMR and grenade launcher,
+  found in weapon crates and fed by ammo drops. Destructible barrels chain-detonate.
+* **Score** is per-kill with a streak multiplier, plus a wave-clear bonus. Best run is stored
+  in `localStorage`.
+
+### Zombie behaviour
+
+Walkers shamble, runners sprint, spitters keep their distance and spit acid, boomers detonate
+on death, brutes are hard to move and the boss lunges. All of them steer with a spatial-hash
+separation pass so the horde flows like a crowd instead of a blob, and they take cover-aware
+push-out from every wall, crate and wrecked car.
+
+Two systems keep a run from ever stalling: if a wave slows down the survivors **converge**
+(faster, lunging, flagged with off-screen arrows), and a hard time cap retires any zombie that
+is genuinely stuck in geometry.
+
+## Code layout
+
+```
+index.html      shell + DOM overlays (menu, cards, pause, game over)
+styles.css      arcade UI skin
+server.js       optional zero-dependency static server
+js/
+  main.js       boot, fixed-timestep loop, run/pause/level-up/game-over state machine
+  const.js      tuning tables (weapons, zombie types, wave mixes, palette)
+  utils.js      math, RNG, weighted pick, collision helpers, spatial grid
+  state.js      the single mutable G object shared by every system (no imports → acyclic graph)
+  world.js      arena generation, cover geometry, collision queries
+  camera.js     follow camera, screenshake, screen<->world bridge
+  player.js     movement, dash, aim, weapon handling, firing, passives
+  zombies.js    spawning, flocking AI, attacks, acid projectiles, straggler recycling
+  bullets.js    swept bullet collision, pierce, splash
+  harm.js       one place where damage is applied: hits, deaths, explosions, XP, score
+  fx.js         particles, blood decals, corpses, floating damage numbers
+  pickups.js    medkits / ammo / weapon crates, magnetised drops
+  waves.js      budget-based wave director and intermissions
+  upgrades.js   upgrade definitions, rarities, card rolls
+  render.js     all procedural canvas drawing (terrain, entities, effects)
+  hud.js        canvas HUD: vitals, ammo, dash, minimap, hostiles
+  ui.js         DOM overlays and banners
+  audio.js      synthesized WebAudio SFX + adaptive bassline (no audio files)
+test/           headless harnesses (see below)
+```
+
+Everything — art, sound, level geometry — is generated at runtime. There are **no asset
+files**, so first paint is instant and the whole game is a few dozen kilobytes of source.
+
+## Design notes
+
+* **Fixed 1/60 timestep** with an accumulator (max 5 catch-up steps), so physics behave the
+  same at 30 or 144 Hz. Rendering is separate from simulation.
+* **Module graph is acyclic on purpose.** `state.js`/`const.js`/`utils.js` import nothing;
+  `harm.js` sits at the bottom and mutates `G.player` instead of importing `player.js`, which
+  is what makes `node test/imports.mjs` able to prove every named import resolves.
+* **Budgeted audio.** Every one-shot goes through a 14-voice/100 ms gate, so 100 zombies
+  growling at once cannot stall the audio thread.
+* **Entity caps** (130 zombies, 700 particles, 190 decals, 90 damage numbers) bound the worst
+  frame; arrays are pooled with swap-pop removal.
+
+## Tests
+
+Headless harnesses — no browser needed:
+
+```bash
+npm test                 # imports + markup + full game simulation
+node test/smoke.mjs 42   # simulation with a deterministic RNG seed
+```
+
+`test/smoke.mjs` stubs `document`/`window`/Canvas2D and boots the **real** modules, then plays
+thousands of fixed-timestep frames with a bot (hold-fire, auto-aim, random strafing, dashing)
+across the menu scene, a 260 s run, level-up picks, weapon swaps, pause, death, persistence,
+all six zombie types, chain-detonating barrels and the touch stick paths. The canvas stub
+flags negative radii, non-finite coordinates and out-of-range alpha the way a real
+`CanvasRenderingContext2D` does, so drawing bugs surface here instead of in the browser.

@@ -1,0 +1,362 @@
+// Boot + main loop + game-state machine.
+
+import { G } from './state.js';
+import { STEP } from './const.js';
+import { Grid, clamp } from './utils.js';
+import { buildWorld, world } from './world.js';
+import { cam, camOffset, setViewport, followCamera, shake } from './camera.js';
+import { Input } from './input.js';
+import { audio } from './audio.js';
+import { spawnPlayer, updatePlayer } from './player.js';
+import { updateZombies, updateZombieBullets, spawnZombie } from './zombies.js';
+import { updateBullets } from './bullets.js';
+import { updatePickups, spawnPickup } from './pickups.js';
+import { updateFx, decal } from './fx.js';
+import { updateTimers, xpForLevel } from './harm.js';
+import { updateWaves, startWave, resetWaves } from './waves.js';
+import { rollChoices, applyUpgrade } from './upgrades.js';
+import { render, setTouchInput } from './render.js';
+import {
+  initUI, showMenu, hideMenu, showPause, showGameOver, showCards, hideCards,
+  banner, tickUI, setMuteIcon, toast, setIntermissionLabel, hideBanner,
+} from './ui.js';
+
+const KEY = 'dz-best-v1';
+
+export function boot(canvas) {
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const input = new Input(canvas);
+  setTouchInput(input);
+  G.grid = new Grid(96);
+  G.best = readBest();
+
+  buildWorld();
+  seedMenuScene();
+
+  let cssW = 0, cssH = 0, dpr = 1;
+
+  function resize() {
+    dpr = clamp(window.devicePixelRatio || 1, 1, 2);
+    cssW = Math.max(320, canvas.clientWidth || window.innerWidth);
+    cssH = Math.max(240, canvas.clientHeight || window.innerHeight);
+    canvas.width = Math.round(cssW * dpr);
+    canvas.height = Math.round(cssH * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    setViewport(cssW, cssH);
+    input.view.w = cssW;
+    input.view.h = cssH;
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', resize);
+  resize();
+
+  globalThis.__dzBanner = (m, sub, cls, ms) => banner(m, sub, cls, ms);
+  initUI({
+    onStart: () => { audio.resume(); blurActive(); startRun(); },
+    onResume: () => togglePause(),
+    onPauseToggle: () => togglePause(),
+    onQuit: () => { hidePauseToMenu(); },
+    onPick: (id) => pickUpgrade(id),
+    onMute: () => {
+      audio.resume();
+      const m = !audio.muted;
+      audio.setMuted(m);
+      setMuteIcon(m);
+      toast(m ? 'sound off' : 'sound on');
+    },
+  });
+  try { setMuted(localStorage.getItem('dz-muted') === '1'); } catch { /* ignore */ }
+  showMenu();
+
+  // ------------------------------------------------------------- key handling
+  window.addEventListener('keydown', (e) => {
+    audio.resume();
+    if (e.code === 'Escape' || e.code === 'KeyP') {
+      if (G.mode === 'playing' || G.mode === 'paused') togglePause();
+    }
+    if (e.code === 'KeyM') {
+      const m = !audio.muted;
+      audio.setMuted(m);
+      setMuteIcon(m);
+    }
+    if (G.mode === 'levelup' && ['Digit1', 'Digit2', 'Digit3'].includes(e.code)) {
+      const idx = Number(e.code.slice(-1)) - 1;
+      const card = document.querySelectorAll('#card-wrap .card')[idx];
+      if (card) pickUpgrade(card.dataset.id);
+    }
+    if ((e.code === 'Enter' || e.code === 'Space') && (G.mode === 'menu' || G.mode === 'gameover')) {
+      blurActive();
+      startRun();
+    }
+  });
+  canvas.addEventListener('pointerdown', () => audio.resume());
+  window.addEventListener('blur', () => { if (G.mode === 'playing') togglePause(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && G.mode === 'playing') togglePause();
+  });
+
+  // ---------------------------------------------------------------- run flow
+  function startRun() {
+    buildWorld();
+    const p = spawnPlayer();
+    const over = typeof document !== 'undefined' ? document.getElementById('over') : null;
+    if (over) over.classList.remove('show');
+    G.zombies.length = 0;
+    G.bullets.length = 0;
+    G.zbullets.length = 0;
+    G.pickups.length = 0;
+    G.particles.length = 0;
+    G.decals.length = 0;
+    G.corpses.length = 0;
+    G.dmgTexts.length = 0;
+    G.timers.length = 0;
+    resetWaves();
+    G.score = 0; G.kills = 0; G.streak = 0; G.streakTimer = 0; G.runTime = 0;
+    G.flash = 0; G.timeScale = 1; G.deathT = 0; G.levelUpChoices = null;
+    G.mode = 'playing';
+    hideMenu(); hideCards(); showPause(false);
+    startWave(1);
+    // a little starting loot so the first wave has cover and options
+    dropStarterLoot();
+    audio.intensity = 1;
+  }
+
+  function dropStarterLoot() {
+    const p = G.player;
+    const kinds = ['weapon', 'medkit', 'ammo', 'ammo', 'medkit'];
+    for (let i = 0; i < kinds.length; i++) {
+      const a = (i / kinds.length) * Math.PI * 2 + 0.4;
+      spawnPickup(kinds[i], p.x + Math.cos(a) * 165, p.y + Math.sin(a) * 165);
+    }
+  }
+
+  function togglePause() {
+    if (G.mode === 'playing') { G.mode = 'paused'; showPause(true); audio.ui(false); }
+    else if (G.mode === 'paused') { G.mode = 'playing'; showPause(false); audio.ui(true); }
+  }
+
+  function hidePauseToMenu() {
+    showPause(false);
+    hideCards();
+    audio.stopMusic();
+    G.mode = 'menu';
+    G.timeScale = 1;
+    G.deathT = 0;
+    seedMenuScene();
+    showMenu();
+  }
+
+  function pickUpgrade(id) {
+    if (G.mode !== 'levelup') return;
+    applyUpgrade(id);
+    audio.levelup();
+    const p = G.player;
+    p.pendingLevels--;
+    if (p.pendingLevels > 0) {
+      showCards(rollChoices(3));
+    } else {
+      hideCards();
+      G.levelUpChoices = null;
+      if (G.mode === 'levelup') G.mode = 'playing';
+    }
+  }
+
+  function setMuted(m) { audio.setMuted(m); setMuteIcon(m); }
+
+  function openLevelUp() {
+    G.mode = 'levelup';
+    const choices = rollChoices(3);
+    G.levelUpChoices = choices.map((c) => c.id);
+    if (!choices.length) { G.mode = 'playing'; G.player.pendingLevels = 0; return; }
+    showCards(choices);
+    audio.levelup();
+    shake(4);
+  }
+
+  function gameOver() {
+    hideCards();
+    audio.stopMusic();
+    const p = G.player;
+    const newBest = G.score > G.best;
+    if (newBest) { G.best = G.score; writeBest(G.best); }
+    G.mode = 'gameover';
+    audio.gameOver();
+    showGameOver({
+      score: G.score, wave: G.wave, kills: G.kills, time: G.runTime,
+      best: G.best, newBest, level: p.level, weapon: p.weapon,
+    });
+  }
+
+  // ------------------------------------------------------------- menu scene
+  function seedMenuScene() {
+    const p = spawnPlayer();
+    p.invuln = Infinity;
+    p.maxHp = 1e9; p.hp = 1e9;
+    G.zombies.length = 0;
+    G.pickups.length = 0;
+    G.bullets.length = 0;
+    G.decals.length = 0;
+    G.corpses.length = 0;
+    for (let i = 0; i < 26; i++) {
+      const z = spawnZombie(i % 7 === 0 ? 'runner' : i % 11 === 0 ? 'brute' : 'walker', { buff: 1 });
+      if (z) z.target = { x: world.w / 2, y: world.h / 2 };
+    }
+    for (let i = 0; i < 40; i++) {
+      decal(world.w / 2 + (Math.random() - 0.5) * 900, world.h / 2 + (Math.random() - 0.5) * 620,
+        20 + Math.random() * 22, '#5c0d10', 0.4);
+    }
+    G.wave = 0;
+    G.kills = 0;
+    G.score = 0;
+    G.runTime = 0;
+  }
+
+  // ------------------------------------------------------------------- step
+  function step(dt) {
+    G.time += dt;
+    tickUI(dt);
+
+    if (G.mode === 'menu') {
+      menuStep(dt);
+      return;
+    }
+    if (G.mode === 'paused') return;
+
+    const scale = G.timeScale;
+    const sdt = dt * scale;
+    const p = G.player;
+    if (!p) return;
+
+    G.runTime += sdt;
+    p.xpNeed = xpForLevel(p.level);
+
+    if (G.mode === 'levelup') {
+      // world frozen behind the cards, fx still settle
+      updateFx(sdt * 0.25);
+      followCamera(p, sdt);
+      return;
+    }
+
+    // menu-style ghost aim is replaced by real input
+    updatePlayer(p, sdt, input);
+    updateWaves(sdt);
+    updateZombies(sdt);
+    updateBullets(sdt);
+    updateZombieBullets(sdt);
+    updatePickups(sdt);
+    updateTimers(sdt);
+    updateFx(sdt);
+
+    G.streakTimer -= sdt;
+    if (G.streakTimer <= 0 && G.streak > 0) G.streak = 0;
+    G.flash = Math.max(0, G.flash - dt * 2.6);
+
+    // chem trail slow aura
+    if (p.stats.slowAura > 0) {
+      const r = 190 + p.stats.slowAura * 20;
+      for (const z of G.zombies) {
+        const dx = z.x - p.x, dy = z.y - p.y;
+        if (dx * dx + dy * dy < r * r) z.slow = 0.2;
+      }
+    }
+
+    // music intensity
+    audio.intensity = Math.min(10, G.wave * 0.6 + G.zombies.length * 0.06);
+    audio.tickMusic(dt);
+
+    // intermission label
+    if (!G.waveActive && G.mode === 'playing') {
+      setIntermissionLabel(`NEXT WAVE IN ${Math.max(1, Math.ceil(G.intermission))}`);
+    } else {
+      setIntermissionLabel('');
+    }
+
+    if (p.pendingLevels > 0 && G.mode === 'playing' && !p.dead) openLevelUp();
+
+    if (p.dead) {
+      G.deathT = (G.deathT || 0) + dt;
+      G.timeScale = Math.max(0.22, 1 - G.deathT * 1.6);
+      if (G.deathT > 1.1 && G.mode === 'playing') {
+        G.timeScale = 1;
+        gameOver();
+      }
+    }
+
+    followCamera(p, dt);
+    camOffset.x = cam.x;
+    camOffset.y = cam.y;
+  }
+
+  function menuStep(dt) {
+    const p = G.player;
+    // wander the "survivor" around the arena; the horde chases him
+    p.invuln = Infinity;
+    const t = G.time * 0.35;
+    p.x = world.w / 2 + Math.cos(t) * 300;
+    p.y = world.h / 2 + Math.sin(t * 1.3) * 190;
+    p.aim = Math.atan2(Math.cos(t * 1.3) * 190, -Math.sin(t) * 300);
+    p.walk += dt * 6;
+    G.grid.clear();
+    updateZombies(dt);
+    updateFx(dt);
+    audio.tickMusic(dt * 0.6);
+    followCamera(p, dt);
+    if (G.zombies.length < 22 && Math.random() < dt * 3) spawnZombie('walker');
+  }
+
+  // ------------------------------------------------------------------- loop
+  let last = performance.now();
+  let acc = 0;
+  let raf = 0;
+  let fps = 60;
+
+  function frame(ts) {
+    raf = requestAnimationFrame(frame);
+    let dt = (ts - last) / 1000;
+    last = ts;
+    if (dt > 0.25) dt = 0.25;
+    fps = fps * 0.92 + (1 / Math.max(dt, 0.0001)) * 0.08;
+    G.stats = { fps: Math.round(fps), z: G.zombies.length, b: G.bullets.length + G.zbullets.length };
+    acc += dt;
+    let guard = 0;
+    while (acc >= STEP && guard++ < 5) {
+      step(STEP);
+      acc -= STEP;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    render(ctx, cssW, cssH, dt);
+    input.endFrame();
+  }
+
+  raf = requestAnimationFrame(frame);
+
+  const api = {
+    step, render: () => render(ctx, cssW, cssH), startRun, input, G, resize,
+    // handy for debugging from the console (and driven by test/smoke.mjs)
+    pick: pickUpgrade, pause: togglePause, openLevelUp, gameOver, menu: hidePauseToMenu,
+    spawn: spawnZombie,
+    get size() { return { cssW, cssH, dpr }; },
+    destroy() { cancelAnimationFrame(raf); },
+  };
+  window.__dz = api;
+  return api;
+}
+
+function blurActive() {
+  const a = document.activeElement;
+  if (a && typeof a.blur === 'function') a.blur();
+}
+
+function readBest() {
+  try { return parseInt(localStorage.getItem(KEY) || '0', 10) || 0; } catch { return 0; }
+}
+function writeBest(v) {
+  try { localStorage.setItem(KEY, String(v)); } catch { /* ignore */ }
+}
+
+if (typeof document !== 'undefined') {
+  const c = document.getElementById('game');
+  if (c) boot(c);
+}
+
+export { hideBanner };
