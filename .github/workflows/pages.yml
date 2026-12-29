@@ -1,0 +1,59 @@
+name: Deploy game to GitHub Pages
+
+# The game is 100% static (HTML + CSS + ES modules, no build step), so this workflow
+# just stages the shippable files, runs the headless tests, and publishes the folder.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+environment:
+  name: github-pages
+  url: ${{ steps.deployment.outputs.page_url }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Run headless checks (import graph, DOM markup, full game simulation)
+        run: npm test
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Stage static bundle
+        run: |
+          mkdir -p dist/js
+          cp index.html styles.css dist/
+          cp js/*.js dist/js/
+          touch dist/.nojekyll
+          echo "shipping:"; ls -1 dist dist/js | sed 's/^/  /'
+          # fail loudly if the bundle is missing anything the page references
+          test -f dist/index.html && test -f dist/js/main.js
+          node test/bundle.mjs dist
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - id: deployment
+        uses: actions/deploy-pages@v4

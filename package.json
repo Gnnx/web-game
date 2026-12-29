@@ -7,7 +7,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node test/imports.mjs && node test/html.mjs && node test/smoke.mjs"
+    "test": "node test/imports.mjs && node test/html.mjs && node test/bundle.mjs . && node test/smoke.mjs",
+    "build": "rm -rf dist && mkdir -p dist/js && cp index.html styles.css dist/ && cp js/*.js dist/js/ && touch dist/.nojekyll"
   },
   "engines": {
     "node": ">=18"
