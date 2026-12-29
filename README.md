@@ -7,6 +7,20 @@ No build step, no bundler, no dependencies, no login: serve the folder, open the
 ![deps](https://img.shields.io/badge/dependencies-0-46e07a)
 ![canvas](https://img.shields.io/badge/rendering-canvas%202d-4fd1ff)
 
+## Download the deploy zip
+
+`dead-zone-netlify-upload.zip` is committed at the repo root — grab it from
+[the release page](../../releases/tag/v0.1.0) or directly:
+
+```
+https://github.com/Gnnx/web-game/raw/arena/f53b9bb7-web-game/dead-zone-netlify-upload.zip
+```
+
+Drag that zip onto <https://app.netlify.com/drop> **without unzipping it** — `index.html` sits
+at the archive root, so the game is served at `https://<site>.netlify.app/` instead of
+`/<folder>/index.html` (the usual "static game won't open on Netlify" mistake).
+`dead-zone-source.zip` is a full source snapshot (tests + local server included).
+
 ## Publish it as a website
 
 The whole game is 21 static files (~188 KB) that make **zero external requests**, so any host
