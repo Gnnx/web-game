@@ -9,11 +9,12 @@ No build step, no bundler, no dependencies, no login: serve the folder, open the
 
 ## Download the deploy zip
 
-`dead-zone-netlify-upload.zip` is committed at the repo root — grab it from
-[the release page](../../releases/tag/v0.1.0) or directly:
+Release **[v0.1.0](../../releases/tag/v0.1.0)** ships the built bundle, committed in the tree
+and tagged so the link never goes stale:
 
 ```
-https://github.com/Gnnx/web-game/raw/arena/f53b9bb7-web-game/dead-zone-netlify-upload.zip
+https://github.com/Gnnx/web-game/raw/v0.1.0/dead-zone-netlify-upload.zip   # 48 KB, drag into Netlify Drop
+https://github.com/Gnnx/web-game/raw/v0.1.0/dead-zone-source.zip          # full source + tests + server.js
 ```
 
 Drag that zip onto <https://app.netlify.com/drop> **without unzipping it** — `index.html` sits
