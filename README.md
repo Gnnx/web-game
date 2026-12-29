@@ -14,24 +14,37 @@ that serves files works — no server runtime, no Node needed in production.
 
 | Host | How |
 | --- | --- |
-| **GitHub Pages** | Merge a PR containing this branch → Settings ▸ Pages ▸ Source: **GitHub Actions** → every push to `main` deploys via `.github/workflows/pages.yml` to `https://<user>.github.io/web-game/` |
-| **Netlify / Cloudflare Pages / Vercel** | Framework preset: *None* / plain HTML. Build command: none (or `npm run build`), publish directory: `dist` (or the repo root) |
-| **itch.io** | `zip` the contents of `dist/` (index.html at the zip root) → "Upload new file" → *This file will be played in the browser* |
+| **Netlify (drag & drop)** | `npm run build`, then drag the **contents** of `dist/` (or `dead-zone-netlify.zip`) onto app.netlify.com/drop. No build command, no settings. ⚠️ Zip the *contents*, not the `dist` folder — Netlify serves the site root, so `index.html` must land at `/`, not `/dist/` |
+| **Netlify (git connected)** | `netlify.toml` in this repo already sets `command = "npm run build"` and `publish = "dist"` |
+| **GitHub Pages** | Merge the branch → Settings ▸ Pages ▸ Source: **GitHub Actions** → `.github/workflows/pages.yml` tests + publishes to `https://<user>.github.io/web-game/` |
+| **Cloudflare Pages / Vercel** | Framework preset *None*; build command `npm run build`; output directory `dist` |
+| **itch.io** | Zip the contents of `dist/` → "Upload new file" → *This file will be played in the browser* |
 | **Any web server** | Copy `dist/` to `/var/www/html`, or `npx serve dist` |
+
+Verified locally by serving the staged bundle both at a domain root and under a `/web-game/`
+subpath, then crawling `index.html` → every module import the way a browser does: **21/21
+files return 200, JavaScript MIME types correct, zero outbound requests.**
 
 `npm run build` stages exactly what ships:
 
 ```
 dist/
-├── index.html
+├── index.html     ← site root, which is what Netlify serves for /
 ├── styles.css
+├── .nojekyll
 └── js/            19 ES modules
 ```
+
+`dead-zone-netlify.zip` (≈48 KB, git-ignored) is that folder already zipped with `index.html`
+at the archive root, ready for a drag-and-drop deploy: `npm run build && (cd dist && zip -r -X
+../dead-zone-netlify.zip .)`
 
 `node test/bundle.mjs dist` (part of `npm test`) proves the folder is self-contained: it walks
 `index.html`, resolves every module import recursively, and fails on a missing file, a bare
 specifier, an outbound `http(s)` reference, or a **root-absolute path** — the mistake that
 silently breaks project sites hosted under a subpath like `/web-game/`.
+
+Nothing needs a Node runtime in production: `server.js` is only a convenience for local play.
 
 ## Play it locally
 
