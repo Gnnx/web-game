@@ -7,7 +7,33 @@ No build step, no bundler, no dependencies, no login: serve the folder, open the
 ![deps](https://img.shields.io/badge/dependencies-0-46e07a)
 ![canvas](https://img.shields.io/badge/rendering-canvas%202d-4fd1ff)
 
-## Play it
+## Publish it as a website
+
+The whole game is 21 static files (~188 KB) that make **zero external requests**, so any host
+that serves files works — no server runtime, no Node needed in production.
+
+| Host | How |
+| --- | --- |
+| **GitHub Pages** | Merge a PR containing this branch → Settings ▸ Pages ▸ Source: **GitHub Actions** → every push to `main` deploys via `.github/workflows/pages.yml` to `https://<user>.github.io/web-game/` |
+| **Netlify / Cloudflare Pages / Vercel** | Framework preset: *None* / plain HTML. Build command: none (or `npm run build`), publish directory: `dist` (or the repo root) |
+| **itch.io** | `zip` the contents of `dist/` (index.html at the zip root) → "Upload new file" → *This file will be played in the browser* |
+| **Any web server** | Copy `dist/` to `/var/www/html`, or `npx serve dist` |
+
+`npm run build` stages exactly what ships:
+
+```
+dist/
+├── index.html
+├── styles.css
+└── js/            19 ES modules
+```
+
+`node test/bundle.mjs dist` (part of `npm test`) proves the folder is self-contained: it walks
+`index.html`, resolves every module import recursively, and fails on a missing file, a bare
+specifier, an outbound `http(s)` reference, or a **root-absolute path** — the mistake that
+silently breaks project sites hosted under a subpath like `/web-game/`.
+
+## Play it locally
 
 ```bash
 node server.js          # http://localhost:8000   (zero-dependency static server included)
