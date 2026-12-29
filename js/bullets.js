@@ -10,6 +10,58 @@ import { damageZombie, explode, healPlayer } from './harm.js';
 
 const near = [];
 
+/**
+ * Bullet-vs-propaganda rules, shared by the 2D projectile loop and the 3D hitscan path so
+ * barrels and props behave identically in both modes.
+ */
+export function hitObstacle(b, obs, at) {
+  const x = at ? at[0] : b.x;
+  const y = at ? at[1] : b.y;
+  if (obs.kind === 'barrel') {
+    obs.hp -= b.dmg;
+    burst(x, y, 5, { color: '#ffd166', speedMax: 200, lifeMax: 0.3, sizeMax: 3, kind: 'spark' });
+    if (obs.hp <= 0) {
+      obs.dead = true;
+      explode(obs.x + obs.w / 2, obs.y + obs.h / 2, 122, 52, { color: '#ff9f1c' });
+    } else {
+      audio.hit(0.7);
+    }
+  } else {
+    sparkBurst(x, y, b.a, obs.kind === 'car' ? '#9fb4c7' : '#c9b28a');
+    audio.hit(0.5);
+  }
+}
+
+/**
+ * Bullet-vs-zombie rules: damage, splash, burn, lifesteal, pierce bookkeeping.
+ * Returns true when the bullet is spent and should be removed.
+ */
+export function hitZombie(b, z, at) {
+  const x = at ? at[0] : b.x;
+  const y = at ? at[1] : b.y;
+  // the 3D hitscan path pre-multiplies damage by the body-part bonus and flags headshots
+  // as crits, so it reuses this exact rule set rather than duplicating it
+  damageZombie(z, b.dmg, { angle: b.a, knock: b.knock, crit: b.crit });
+
+  if (b.explosive || b.splash) {
+    explode(x, y, b.splash || 78, b.splash ? b.dmg * 0.85 : b.dmg * 0.6, { color: '#ff9f1c' });
+    return true;
+  }
+  if (b.burn > 0) {
+    z.burn = Math.max(z.burn, 2.2);
+    z.burnDps = Math.max(z.burnDps || 0, b.burn * 6);
+  }
+  const pl = G.player;
+  if (pl && pl.stats.lifesteal > 0 && z.dead) healPlayer(pl.stats.lifesteal);
+
+  b.hitsLeft--;
+  if (b.hitsLeft <= 0) {
+    bloodSplat(x, y, b.a, 4, z.type === 'spitter' ? '#9b5de5' : '#8f1417');
+    return true;
+  }
+  return false;
+}
+
 // did the swept segment hit a circle?
 function segHitsCircle(x0, y0, x1, y1, cx, cy, r) {
   const dx = x1 - x0, dy = y1 - y0;
@@ -39,19 +91,7 @@ export function updateBullets(dt) {
     // --- geometry ---
     const obs = blocksBullet(b.x, b.y);
     if (obs) {
-      if (obs.kind === 'barrel') {
-        obs.hp -= b.dmg;
-        burst(b.x, b.y, 5, { color: '#ffd166', speedMax: 200, lifeMax: 0.3, sizeMax: 3, kind: 'spark' });
-        if (obs.hp <= 0) {
-          obs.dead = true;
-          explode(obs.x + obs.w / 2, obs.y + obs.h / 2, 122, 52, { color: '#ff9f1c' });
-        } else {
-          audio.hit(0.7);
-        }
-      } else {
-        sparkBurst(b.x, b.y, b.a, obs.kind === 'car' ? '#9fb4c7' : '#c9b28a');
-        audio.hit(0.5);
-      }
+      hitObstacle(b, obs);
       swapRemove(G.bullets, i);
       continue;
     }
@@ -68,22 +108,7 @@ export function updateBullets(dt) {
       if (!segHitsCircle(b.px, b.py, b.x, b.y, z.x, z.y, z.r + 3)) continue;
 
       b.hitIds.push(z.id);
-      damageZombie(z, b.dmg, { angle: b.a, knock: b.knock, crit: b.crit });
-
-      if (b.explosive || b.splash) {
-        explode(b.x, b.y, b.splash || 78, b.splash ? b.dmg * 0.85 : b.dmg * 0.6, { color: '#ff9f1c' });
-        gone = true;
-        break;
-      }
-      if (b.burn > 0) {
-        z.burn = Math.max(z.burn, 2.2);
-        z.burnDps = Math.max(z.burnDps || 0, b.burn * 6);
-      }
-      if (p && p.stats.lifesteal > 0 && z.dead) healPlayer(p.stats.lifesteal);
-
-      b.hitsLeft--;
-      if (b.hitsLeft <= 0) {
-        bloodSplat(b.x, b.y, b.a, 4, z.type === 'spitter' ? '#9b5de5' : '#8f1417');
+      if (hitZombie(b, z)) {
         gone = true;
         break;
       }

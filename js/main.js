@@ -1,10 +1,11 @@
 // Boot + main loop + game-state machine.
 
 import { G } from './state.js';
-import { STEP } from './const.js';
-import { Grid, clamp } from './utils.js';
+import { STEP, VIEW3D } from './const.js';
+import { Grid, clamp, normAngle } from './utils.js';
 import { buildWorld, world } from './world.js';
 import { cam, camOffset, setViewport, followCamera, shake } from './camera.js';
+import { clampPitch, invalidateObstacleCache } from './combat3d.js';
 import { Input } from './input.js';
 import { audio } from './audio.js';
 import { spawnPlayer, updatePlayer } from './player.js';
@@ -15,7 +16,7 @@ import { updateFx, decal } from './fx.js';
 import { updateTimers, xpForLevel } from './harm.js';
 import { updateWaves, startWave, resetWaves } from './waves.js';
 import { rollChoices, applyUpgrade } from './upgrades.js';
-import { render, setTouchInput } from './render.js';
+import { render, drawHudOverlay, setTouchInput } from './render.js';
 import {
   initUI, showMenu, hideMenu, showPause, showGameOver, showCards, hideCards,
   banner, tickUI, setMuteIcon, toast, setIntermissionLabel, hideBanner,
@@ -26,6 +27,108 @@ const KEY = 'dz-best-v1';
 export function boot(canvas) {
   const ctx = canvas.getContext('2d', { alpha: false });
   const input = new Input(canvas);
+
+  // ---- 3D / 2D view management -------------------------------------------------
+  // three.js is ~690 KB of vendored ES module. It is imported lazily so the top-down mode
+  // never pays for it, and so a machine without WebGL simply keeps the canvas renderer
+  // instead of failing at boot.
+  let r3d = null;
+  let gl3d = null;              // the WebGL canvas
+  let viewFailed = false;
+  // Start in the mode that is guaranteed to work; 3D is only adopted once it has actually
+  // initialised. Otherwise the simulation would run a few frames believing it is first-person
+  // with no renderer and no pointer lock behind it.
+  G.view = '2d';
+  G.look = { yaw: 0, pitch: 0, dx: 0, dy: 0 };
+
+  const viewBtn = document.getElementById('view-btn');
+  const reticle = document.getElementById('reticle');
+  const hudCanvas = document.getElementById('hud');
+  const hudCtx = hudCanvas && hudCanvas.getContext ? hudCanvas.getContext('2d') : null;
+
+  function readPref(key, fallback) {
+    try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+  }
+  function writePref(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* ignore */ }
+  }
+
+  function applyViewClass() {
+    const on = G.view === '3d' && !viewFailed;
+    document.body.classList.toggle('view-3d', on);
+    document.body.classList.toggle('paused', G.mode === 'paused');
+    if (viewBtn) {
+      viewBtn.textContent = on ? '2D' : '3D';
+      viewBtn.title = on ? 'Switch to top-down (V)' : viewFailed ? 'WebGL unavailable on this device' : 'Switch to first-person (V)';
+      viewBtn.disabled = !on && viewFailed;
+    }
+    if (reticle) reticle.classList.toggle('hide', !on || G.mode !== 'playing');
+  }
+
+  async function enable3D() {
+    if (r3d || viewFailed) return !!r3d;
+    try {
+      const mod = await import('./render3d.js');
+      if (!mod.webglAvailable()) { viewFailed = true; return false; }
+      if (!gl3d) {
+        gl3d = document.getElementById('gl');
+        if (!gl3d) { viewFailed = true; return false; }
+      }
+      sizeGL();
+      if (!mod.init(gl3d)) { viewFailed = true; return false; }
+      r3d = mod;
+      rebuildArena();
+      return true;
+    } catch (e) {
+      console.warn('3D unavailable, staying in top-down mode:', e && e.message);
+      viewFailed = true;
+      return false;
+    }
+  }
+
+  function sizeGL() {
+    const d = clamp(window.devicePixelRatio || 1, 1, 2);
+    if (gl3d) {
+      gl3d.width = Math.round(cssW * d);
+      gl3d.height = Math.round(cssH * d);
+    }
+    // the HUD overlay shares the display-buffer resolution so text stays crisp
+    if (hudCanvas) {
+      hudCanvas.width = Math.round(cssW * d);
+      hudCanvas.height = Math.round(cssH * d);
+      if (hudCtx) hudCtx.setTransform(d, 0, 0, d, 0, 0);
+    }
+  }
+
+  function rebuildArena() {
+    if (!r3d || !r3d.R3.arena) return;
+    r3d.R3.scene.remove(r3d.R3.arena.group);
+    r3d.R3.arena = r3d.buildArena(r3d.R3.scene, world.obstacles, { w: world.w, h: world.h });
+  }
+
+  function setView(next) {
+    if (next === G.view) return;
+    if (next === '3d') {
+      enable3D().then((ok) => {
+        if (!ok) { toast('3D not available here'); G.view = '2d'; applyViewClass(); return; }
+        G.view = '3d';
+        input.threeD = true;
+        writePref('dz-view', '3d');
+        applyViewClass();
+        resize();
+        if (!input.touch && G.mode === 'playing') input.requestLock();
+        toast('first-person');
+      });
+      return;
+    }
+    G.view = '2d';
+    input.threeD = false;
+    input.exitLock();
+    writePref('dz-view', '2d');
+    applyViewClass();
+    resize();
+    toast('top-down');
+  }
   setTouchInput(input);
   G.grid = new Grid(96);
   G.best = readBest();
@@ -45,6 +148,8 @@ export function boot(canvas) {
     setViewport(cssW, cssH);
     input.view.w = cssW;
     input.view.h = cssH;
+    sizeGL();
+    if (r3d) r3d.resize();
   }
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', resize);
@@ -67,12 +172,25 @@ export function boot(canvas) {
   });
   try { setMuted(localStorage.getItem('dz-muted') === '1'); } catch { /* ignore */ }
   showMenu();
+  input.threeD = false;
+  if (readPref('dz-view', '3d') === '3d') {
+    enable3D().then((ok) => {
+      if (ok) { G.view = '3d'; input.threeD = true; }
+      applyViewClass();
+      resize();
+    });
+  }
+  applyViewClass();
+  if (viewBtn) viewBtn.addEventListener('click', () => { audio.resume(); setView(G.view === '3d' ? '2d' : '3d'); });
 
   // ------------------------------------------------------------- key handling
   window.addEventListener('keydown', (e) => {
     audio.resume();
     if (e.code === 'Escape' || e.code === 'KeyP') {
       if (G.mode === 'playing' || G.mode === 'paused') togglePause();
+    }
+    if (e.code === 'KeyV') {
+      setView(G.view === '3d' ? '2d' : '3d');
     }
     if (e.code === 'KeyM') {
       const m = !audio.muted;
@@ -98,6 +216,10 @@ export function boot(canvas) {
   // ---------------------------------------------------------------- run flow
   function startRun() {
     buildWorld();
+    invalidateObstacleCache();
+    rebuildArena();
+    G.look.yaw = G.player ? G.player.aim : 0;
+    G.look.pitch = 0;
     const p = spawnPlayer();
     const over = typeof document !== 'undefined' ? document.getElementById('over') : null;
     if (over) over.classList.remove('show');
@@ -109,6 +231,7 @@ export function boot(canvas) {
     G.decals.length = 0;
     G.corpses.length = 0;
     G.dmgTexts.length = 0;
+    G.tracers.length = 0;
     G.timers.length = 0;
     resetWaves();
     G.score = 0; G.kills = 0; G.streak = 0; G.streakTimer = 0; G.runTime = 0;
@@ -309,9 +432,12 @@ export function boot(canvas) {
   let acc = 0;
   let raf = 0;
   let fps = 60;
+  let lastMode = '';
+  let playerRef = null;
 
   function frame(ts) {
     raf = requestAnimationFrame(frame);
+    playerRef = G.player;
     let dt = (ts - last) / 1000;
     last = ts;
     if (dt > 0.25) dt = 0.25;
@@ -323,8 +449,30 @@ export function boot(canvas) {
       step(STEP);
       acc -= STEP;
     }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    render(ctx, cssW, cssH, dt);
+    // mouse-look is sampled once per frame (not per fixed step) so the accumulated deltas are
+    // never split or dropped across substeps
+    const in3d = G.view === '3d' && !!r3d;
+    if (in3d && G.mode === 'playing') {
+      const l = input.takeLook(VIEW3D.lookSens, VIEW3D.touchLookSens);
+      G.look.yaw = normAngle(G.look.yaw - l.dx);
+      G.look.pitch = clampPitch(G.look.pitch - l.dy, VIEW3D.pitchLimit);
+      G.look.dx = l.dx; G.look.dy = l.dy;
+      if (playerRef) playerRef.aim = G.look.yaw;
+    }
+    if (in3d) {
+      // the 2D camera keeps running: the minimap and the hit-direction arrow read from it
+      followCamera(G.player, dt);
+      camOffset.x = cam.x;
+      camOffset.y = cam.y;
+      r3d.renderFrame(dt, G.look);
+      if (hudCtx) drawHudOverlay(hudCtx, cssW, cssH, dt);
+      if (G.mode !== lastMode) applyViewClass();
+    } else {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      render(ctx, cssW, cssH, dt);
+      if (G.mode !== lastMode) applyViewClass();
+    }
+    lastMode = G.mode;
     input.endFrame();
   }
 
@@ -332,6 +480,9 @@ export function boot(canvas) {
 
   const api = {
     step, render: () => render(ctx, cssW, cssH), startRun, input, G, resize,
+    get r3d() { return r3d; },
+    get viewFailed() { return viewFailed; },
+    setView,
     // handy for debugging from the console (and driven by test/smoke.mjs)
     pick: pickUpgrade, pause: togglePause, openLevelUp, gameOver, menu: hidePauseToMenu,
     spawn: spawnZombie,

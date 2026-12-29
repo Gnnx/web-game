@@ -1,7 +1,8 @@
 // Player controller: movement, dash, aiming, weapon handling, firing.
 
 import { G } from './state.js';
-import { PLAYER, WEAPONS } from './const.js';
+import { PLAYER, WEAPONS, VIEW3D } from './const.js';
+import { resolveShot, aimDir, muzzleFrom } from './shoot3d.js';
 import { damp, rand, angleTo, dist2, normAngle } from './utils.js';
 import { collideCircle } from './world.js';
 import { muzzleFlash, dust, shockwave, burst } from './fx.js';
@@ -136,12 +137,33 @@ export function fireWeapon(p, aimAngle) {
   const critRoll = Math.random() < s.crit;
   const mx = p.x + Math.cos(aimAngle) * (p.r + 17);
   const my = p.y + Math.sin(aimAngle) * (p.r + 17);
+  // 3D mode resolves each pellet as a pitch-aware ray instead of a travelling projectile
+  const three = G.view === '3d' && G.look;
 
   for (let i = 0; i < shots; i++) {
     const frac = shots === 1 ? 0 : i / (shots - 1) - 0.5;
     const t = shots === 1 ? rand(spread, -spread) : frac * spread * 2 + rand(spread * 0.4, -spread * 0.4);
     const a = aimAngle + t;
     const dmg = w.dmg * s.dmgMul * (1 - Math.min(0.45, s.extraShots * 0.09)) * (critRoll ? s.critMul : 1);
+
+    if (three) {
+      const origin = [p.x * VIEW3D.S, VIEW3D.eye, p.y * VIEW3D.S];
+      const dir = aimDir(a, G.look.pitch);
+      resolveShot(origin, dir, {
+        muzzle: muzzleFrom(origin, a, G.look.pitch),
+        dmg: Math.round(dmg),
+        knock: w.knock * s.knockMul,
+        pierce: w.pierce + s.pierce,
+        crit: critRoll,
+        explosive: w.id === 'launcher' ? true : s.explosive > 0 && Math.random() < s.explosive,
+        splash: w.splash ? w.splash * (1 + s.explosive) : 0,
+        burn: s.burn,
+        color: critRoll ? '#fff3a3' : w.color,
+        range: (w.speed * (w.id === 'dmr' ? 1.15 : 0.75)) * VIEW3D.S,
+      });
+      continue;
+    }
+
     G.bullets.push({
       x: mx, y: my, px: mx, py: my,
       a, sp: w.speed * rand(1.05, 0.95),
@@ -179,6 +201,10 @@ export function updatePlayer(p, dt, input) {
   const s = p.stats;
 
   // --- aim ---
+  if (G.view === '3d' && G.look) {
+    // first person: the camera *is* the aim, so yaw/pitch come from mouse-look, not the cursor
+    p.aim = G.look.yaw;
+  } else {
   const stick = input.sticks.aim;
   if (stick.active && (Math.abs(stick.dx) + Math.abs(stick.dy) > 0.06)) {
     p.aim = Math.atan2(stick.dy, stick.dx);
@@ -189,6 +215,7 @@ export function updatePlayer(p, dt, input) {
     const wx = input.mouse.x + camOffset.x;
     const wy = input.mouse.y + camOffset.y;
     p.aim = angleTo(p.x, p.y, wx, wy);
+  }
   }
   p.aim = normAngle(p.aim);
 

@@ -45,6 +45,82 @@ body { touch-action: none; }
   touch-action: none;
 }
 
+/* WebGL surface: shares the #game slot, and only one of the two is ever visible. */
+#gl {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  background: var(--bg);
+  touch-action: none;
+}
+
+body.view-3d #gl { display: block; }
+body.view-3d #game { display: none; }
+/* pointer lock hides the OS cursor, so the crosshair has to be drawn by the page */
+body.view-3d #gl { cursor: none; }
+body.view-3d.paused #gl { cursor: default; }
+
+.reticle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 26px;
+  height: 26px;
+  margin: -13px 0 0 -13px;
+  display: none;
+  pointer-events: none;
+  z-index: 4;
+}
+.hud-canvas {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: none;
+  pointer-events: none;
+  z-index: 3;
+}
+body.view-3d .hud-canvas { display: block; }
+
+body.view-3d .reticle { display: block; }
+
+.reticle::before,
+.reticle::after {
+  content: "";
+  position: absolute;
+  background: rgba(233, 245, 255, 0.82);
+  box-shadow: 0 0 6px rgba(0, 0, 0, 0.9);
+}
+.reticle::before { top: 50%; left: 0; width: 100%; height: 2px; margin-top: -1px; }
+.reticle::after { left: 50%; top: 0; height: 100%; width: 2px; margin-left: -1px; }
+/* the gap in the middle: a dot-only sight reads better on a distant head */
+.reticle i {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 4px;
+  height: 4px;
+  margin: -2px 0 0 -2px;
+  border-radius: 50%;
+  background: #7ce0ff;
+  box-shadow: 0 0 6px rgba(124, 224, 255, 0.8);
+}
+body.view-3d .reticle.hide { display: none; }
+/* hit feedback without touching the canvas */
+.reticle.hit::after,
+.reticle.hit::before { background: #ff6b6b; }
+.reticle.hit i { background: #ff6b6b; box-shadow: 0 0 10px rgba(255, 107, 107, 0.9); }
+
 /* ------------------------------- overlays ------------------------------- */
 
 .overlay {

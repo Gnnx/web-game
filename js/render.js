@@ -552,6 +552,23 @@ function drawOffscreenMarkers(ctx, camX, camY, w, h) {
 
 // ---------------------------------------------------------------- full-screen
 
+/**
+ * Draw only the screen-space overlays and the HUD. Used by first-person mode, where the world
+ * is rendered by js/render3d.js into a WebGL canvas and the HUD is composited from a
+ * transparent 2D canvas stacked above it.
+ */
+export function drawHudOverlay(ctx, cssW, cssH, dt) {
+  W = cssW; H = cssH;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, cssW, cssH);
+  drawOverlays(ctx, dt);
+  if (touchInput) drawTouchSticks(ctx, touchInput);
+  drawHud(ctx, cssW, cssH);
+}
+
+/** Fallback aim angle when the camera defines it instead of the cursor. */
+function aimOf(p) { return p.aim || 0; }
+
 function drawOverlays(ctx, dt) {
   const p = G.player;
   // damage / event flash
@@ -578,7 +595,8 @@ function drawOverlays(ctx, dt) {
   if (p && p.hitFlash > 0 && p.hurtAngle != null) {
     ctx.save();
     ctx.translate(W / 2, H / 2);
-    ctx.rotate(p.hurtAngle + Math.PI);
+    // rotate relative to the view direction, so the arrow means "left of where you're looking"
+    ctx.rotate(p.hurtAngle - (G.view === '3d' && G.look ? G.look.yaw : aimOf(p)) + Math.PI);
     ctx.globalAlpha = clamp(p.hitFlash, 0, 1) * 0.8;
     ctx.fillStyle = '#ff4d4d';
     const d = Math.min(W, H) * 0.33;

@@ -243,8 +243,11 @@ assert(G.player.maxHp > hpBefore, 'hp upgrade should raise max health');
 assert(G.mode === 'playing', 'picking the final pending level should resume play');
 G.player.owned.smg = true;
 G.player.weapon = 'smg';
-for (let i = 0; i < 240; i++) step(1 / 60);
+// a fresh gun sprays enough XP to trigger another level-up, which correctly freezes the
+// world — drain the cards so this phase is actually testing the pause path
+for (let i = 0; i < 240; i++) { if (G.mode === 'levelup') api.pick(G.levelUpChoices[0]); step(1 / 60); }
 assert(G.player.gear.smg.mag >= 0, 'mag count should stay valid');
+assert(G.mode === 'playing', 'play should be running before the pause check');
 
 api.pause();
 assert(G.mode === 'paused', 'pause should set mode');

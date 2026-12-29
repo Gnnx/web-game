@@ -30,6 +30,8 @@ export const G = {
   pickups: [],
   dmgTexts: [],
   corpses: [],
+  tracers: [],      // hitscan streaks, 3D mode only
+  headshots: 0,
 
   grid: null,
   stats: { fps: 60, z: 0, b: 0 },

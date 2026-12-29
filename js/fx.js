@@ -22,6 +22,10 @@ export function particle(x, y, opts = {}) {
     color: opts.color ?? '#fff',
     drag: opts.drag ?? 3.2,
     grav: opts.grav ?? 0,
+    // vertical axis, only interpreted by the 3D renderer
+    h: opts.h ?? 0.7,
+    vh: opts.vh ?? 0,
+    g: opts.g ?? 0,
     kind: opts.kind ?? 'dot', // dot | line | ring | smoke | spark
     rot: opts.rot ?? rand(TAU),
     spin: opts.spin ?? rand(6, -6),
@@ -41,6 +45,9 @@ export function burst(x, y, n, opts = {}) {
       drag: opts.drag ?? 3.4,
       kind: opts.kind ?? 'dot',
       grav: opts.grav ?? 0,
+      h: (opts.h ?? 0.8) + rand(0.35, -0.35),
+      vh: opts.vh ?? (opts.grav ? -rand(1.5, 0.2) : rand(1.2, -1.2)),
+      g: opts.g ?? (opts.grav ? -11 : 0),
     });
   }
 }
@@ -55,9 +62,10 @@ export function muzzleFlash(x, y, angle, color = '#ffd166', scale = 1) {
   });
 }
 
-export function bloodSplat(x, y, angle, amount = 8, color = COLORS.blood) {
+export function bloodSplat(x, y, angle, amount = 8, color = COLORS.blood, h) {
   burst(x, y, amount, {
     angle, arc: 1.0, speedMin: 90, speedMax: 430, color, lifeMax: 0.55, sizeMax: 4.4, kind: 'dot', drag: 4.5,
+    h, grav: h != null ? 1 : 0, vh: h != null ? undefined : undefined,
   });
   if (Math.random() < 0.75) decal(x, y, rand(15, 7), color, 0.5);
 }
@@ -68,6 +76,7 @@ export function gib(x, y, color, skin) {
     particle(x, y, {
       vx: Math.cos(a) * rand(340, 120), vy: Math.sin(a) * rand(340, 120),
       life: rand(0.9, 0.4), size: rand(6, 2.5), color: i % 2 ? color : skin, kind: 'dot', drag: 3.2,
+      h: rand(1.1, 0.4), vh: rand(4.5, 1.2), g: -13,
     });
   }
   decal(x, y, rand(30, 18), COLORS.bloodDark, 0.6);
@@ -119,6 +128,10 @@ export function corpse(x, y, r, type, angle) {
 }
 
 export function updateFx(dt) {
+  for (let i = G.tracers.length - 1; i >= 0; i--) {
+    G.tracers[i].life -= dt;
+    if (G.tracers[i].life <= 0) swapRemove(G.tracers, i);
+  }
   for (let i = G.particles.length - 1; i >= 0; i--) {
     const p = G.particles[i];
     p.life -= dt;
@@ -126,6 +139,11 @@ export function updateFx(dt) {
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.vy += p.grav * dt;
+    if (p.vh || p.g) {
+      p.h += p.vh * dt;
+      p.vh += p.g * dt;
+      if (p.h < 0.02) { p.h = 0.02; p.vh *= -0.28; }
+    }
     const d = 1 - Math.min(1, p.drag * dt);
     p.vx *= d; p.vy *= d;
     p.rot += p.spin * dt;

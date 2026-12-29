@@ -12,6 +12,10 @@
 <body>
 <div id="app">
   <canvas id="game" aria-label="Dead Zone game canvas"></canvas>
+  <!-- second canvas holds the WebGL scene; exactly one of the two is visible at a time -->
+  <canvas id="gl" aria-label="Dead Zone 3D view"></canvas>
+  <canvas id="hud" class="hud-canvas" aria-hidden="true"></canvas>
+  <div id="reticle" class="reticle" aria-hidden="true"><i></i></div>
 
   <!-- transient wave banner -->
   <div id="banner" class="banner" aria-live="polite">
@@ -21,7 +25,9 @@
 
   <div id="intermission" class="intermission"></div>
 
+
   <div class="icon-row">
+    <button id="view-btn" class="icon-btn2" title="Toggle 3D / top-down (V)">3D</button>
     <button id="pause-btn" class="icon-btn2" title="Pause (Esc)">❚❚</button>
     <button id="mute-btn" class="icon-btn2" title="Mute (M)">🔊</button>
   </div>
@@ -33,17 +39,18 @@
     <div class="panel menu-panel">
       <div class="eyebrow">browser survival · no install</div>
       <h1 class="title">DEAD<span>ZONE</span></h1>
-      <p class="tagline">The horde never stops. Shoot, loot, upgrade — see how many waves you clear.</p>
+      <p class="tagline">First-person. The horde pours in through the perimeter, wave after wave — shoot, loot, upgrade, and hold the line.</p>
 
       <div class="controls">
         <div class="ctrl"><span class="keys"><b>W</b><b>A</b><b>S</b><b>D</b></span><em>move</em></div>
-        <div class="ctrl"><span class="keys"><b>MOUSE</b></span><em>aim</em></div>
+        <div class="ctrl"><span class="keys"><b>MOUSE</b></span><em>aim (3D look)</em></div>
         <div class="ctrl"><span class="keys"><b>CLICK</b></span><em>shoot</em></div>
         <div class="ctrl"><span class="keys"><b>SPACE</b></span><em>dash</em></div>
         <div class="ctrl"><span class="keys"><b>R</b></span><em>reload</em></div>
         <div class="ctrl"><span class="keys"><b>Q</b><b>E</b></span><em>swap gun</em></div>
         <div class="ctrl"><span class="keys"><b>ESC</b></span><em>pause</em></div>
         <div class="ctrl"><span class="keys"><b>M</b></span><em>mute</em></div>
+        <div class="ctrl"><span class="keys"><b>V</b></span><em>3D / top-down</em></div>
       </div>
 
       <button id="start-btn" class="btn primary">START RUN</button>

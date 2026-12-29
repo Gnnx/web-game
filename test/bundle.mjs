@@ -42,7 +42,10 @@ while (queue.length) {
   }
 
   if (file.endsWith('.js')) {
-    for (const m of src.matchAll(/from\s*'([^']+)'|import\('([^']+)'\)/g)) {
+    // Strip comments first: prose that mentions a quoted path (docs love backtick-free
+    // examples like `from './foo'`) must never be mistaken for a real import.
+    const code = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+    for (const m of code.matchAll(/from\s*'([^']+)'|import\('([^']+)'\)/g)) {
       const ref = m[1] || m[2];
       if (!ref.startsWith('.')) { problems.push(`${file}: bare specifier "${ref}" (needs a bundler)`); continue; }
       const target = resolve(dirname(file), ref);

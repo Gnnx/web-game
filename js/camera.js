@@ -39,6 +39,12 @@ export function followCamera(p, dt, lead = 0.07) {
   camOffset.y = cam.y;
 }
 
+/** Standalone shake decay, for modes that do not use followCamera. */
+export function decayShake(dt) {
+  cam.shake = Math.max(0, cam.shake - dt * 42);
+  return cam.shake;
+}
+
 export function isVisible(x, y, pad = 90) {
   return x > cam.x - pad && x < cam.x + cam.w + pad && y > cam.y - pad && y < cam.y + cam.h + pad;
 }

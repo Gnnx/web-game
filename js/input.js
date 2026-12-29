@@ -1,22 +1,29 @@
-// Unified keyboard / mouse / touch input. Exposes a simple intent object that the
-// player controller reads, plus screen-space aim and camera-space aim conversion.
+// Unified input: keyboard, mouse (pointer-lock for 3D, screen coords for 2D) and touch.
+// Exposes plain intents that the player controller reads.
 
 import { clamp } from './utils.js';
+
+const BLOCKED = ['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'];
 
 export class Input {
   constructor(canvas) {
     this.canvas = canvas;
     this.keys = new Set();
-    this.mouse = { x: 0, y: 0, down: false, clicked: false };
-    this.pressed = new Set();   // edge-triggered, consumed each frame
+    this.mouse = { x: 0, y: 0, down: false };
+    this.pressed = new Set();
+    this.wheel = 0;
     this.view = { w: 800, h: 600 };
     this.touch = false;
+    this.threeD = true;              // pointer-lock look vs. absolute mouse aim
+    this.locked = false;             // pointer lock engaged?
+    this.look = { dx: 0, dy: 0 };    // accumulated since last takeLook()
+    this.fireButton = false;         // touch fire pad
+    this.onLockChange = null;
     this.sticks = {
       move: { id: -1, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, active: false },
       aim: { id: -1, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, active: false },
     };
-    this.justTappedUI = false;
-
+    this._lastTap = 0;
     this._bind();
   }
 
@@ -35,91 +42,138 @@ export class Input {
   }
 
   get fireHeld() {
-    return this.mouse.down || this.sticks.aim.active || this.keys.has('KeyJ');
+    const mouseFire = this.threeD ? (this.locked && this.mouse.down) : this.mouse.down;
+    return mouseFire || this.fireButton || this.keys.has('KeyJ');
   }
 
-  consumePressed(code) {
-    return this.pressed.has(code);
+  takeLook(sens3d, sensTouch) {
+    let dx = this.look.dx, dy = this.look.dy;
+    this.look.dx = 0; this.look.dy = 0;
+    const t = this.sticks.aim;
+    if (this.touch && t.active) { dx += t.dx * 26; dy += t.dy * 26; }
+    const mult = this.touch ? sensTouch : sens3d;
+    return { dx: dx * mult, dy: dy * mult };
+  }
+
+  consumePressed(code) { return this.pressed.has(code); }
+
+  consumeWheel() {
+    const w = this.wheel;
+    this.wheel = 0;
+    return w;
   }
 
   endFrame() {
     this.pressed.clear();
-    this.mouse.clicked = false;
     this.justTappedUI = false;
   }
 
+  requestLock() {
+    if (!this.threeD || this.locked || this.touch) return;
+    const el = this.canvas;
+    if (el.requestPointerLock) {
+      const p = el.requestPointerLock();
+      if (p && typeof p.catch === 'function') p.catch(() => { /* user gesture needed */ });
+    }
+  }
+
+  exitLock() {
+    if (document.exitPointerLock && this.locked) document.exitPointerLock();
+  }
+
   _bind() {
-    const kd = (e) => {
+    window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
       this.keys.add(e.code);
       this.pressed.add(e.code);
-      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) {
-        e.preventDefault();
-      }
-    };
-    const ku = (e) => this.keys.delete(e.code);
-    window.addEventListener('keydown', kd, { passive: false });
-    window.addEventListener('keyup', ku);
+      if (BLOCKED.includes(e.code)) e.preventDefault();
+    }, { passive: false });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
     window.addEventListener('blur', () => { this.keys.clear(); this.mouse.down = false; });
 
-    const mm = (e) => {
-      const r = this.canvas.getBoundingClientRect();
+    document.addEventListener('pointerlockchange', () => {
+      this.locked = document.pointerLockElement === this.canvas;
+      if (this.onLockChange) this.onLockChange(this.locked);
+    });
+
+    const rect = () => this.canvas.getBoundingClientRect();
+
+    window.addEventListener('mousemove', (e) => {
+      if (this.locked) {
+        this.look.dx += e.movementX || 0;
+        this.look.dy += e.movementY || 0;
+      } else {
+        const r = rect();
+        this.mouse.x = e.clientX - r.left;
+        this.mouse.y = e.clientY - r.top;
+      }
+    });
+    this.canvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      const r = rect();
       this.mouse.x = e.clientX - r.left;
       this.mouse.y = e.clientY - r.top;
-    };
-    this.canvas.addEventListener('mousemove', mm);
-    this.canvas.addEventListener('mousedown', (e) => {
-      if (e.button === 0) { mm(e); this.mouse.down = true; this.mouse.clicked = true; }
+      this.mouse.down = true;
+      if (this.threeD && !this.touch) this.requestLock();
     });
     window.addEventListener('mouseup', (e) => { if (e.button === 0) this.mouse.down = false; });
+    window.addEventListener('wheel', (e) => { this.wheel += Math.sign(e.deltaY); }, { passive: true });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
-    // ---- touch: left half drives movement, right half aims + fires ----
-    const stickFor = (id, side) => this.sticks[side];
-    const ts = (e) => {
+    // ------- touch: left half = move stick, right half = drag-look + fire -------
+    const grab = (t) => ({ x: t.clientX - rect().left, y: t.clientY - rect().top });
+    const start = (e) => {
       if (!this.touch) { this.touch = true; document.body.classList.add('touch'); }
-      const r = this.canvas.getBoundingClientRect();
+      const now = performance.now();
       for (const t of e.changedTouches) {
-        const x = t.clientX - r.left, y = t.clientY - r.top;
-        const side = x < this.view.w * 0.45 ? 'move' : 'aim';
-        const s = stickFor(t.identifier, side);
-        s.id = t.identifier;
-        s.cx = x; s.cy = y; s.x = x; s.y = y;
+        const p = grab(t);
+        const side = p.x < this.view.w * 0.42 ? 'move' : 'aim';
+        const s = this.sticks[side];
+        s.id = t.identifier; s.cx = p.x; s.cy = p.y; s.x = p.x; s.y = p.y;
         s.active = true; s.dx = 0; s.dy = 0;
+        if (side === 'aim') {
+          this.fireButton = true;
+          if (now - this._lastTap < 260) this.pressed.add('Space'); // double tap = dash
+          this._lastTap = now;
+        }
       }
       e.preventDefault();
     };
-    const tm = (e) => {
-      const r = this.canvas.getBoundingClientRect();
+    const move = (e) => {
       for (const t of e.changedTouches) {
         for (const key of ['move', 'aim']) {
           const s = this.sticks[key];
-          if (s.active && s.id === t.identifier) {
-            s.x = t.clientX - r.left; s.y = t.clientY - r.top;
+          if (!(s.active && s.id === t.identifier)) continue;
+          const p = grab(t);
+          const pdx = p.x - s.x, pdy = p.y - s.y;
+          s.x = p.x; s.y = p.y;
+          if (key === 'aim' && this.threeD) {
+            this.look.dx += pdx; this.look.dy += pdy;
+          } else {
             let dx = s.x - s.cx, dy = s.y - s.cy;
             const m = Math.hypot(dx, dy) || 1;
-            const dead = 8, max = 62;
-            const mag = clamp((m - dead) / (max - dead), 0, 1);
+            const mag = clamp((m - 8) / 54, 0, 1);
             s.dx = (dx / m) * mag; s.dy = (dy / m) * mag;
           }
         }
       }
       e.preventDefault();
     };
-    const te = (e) => {
+    const end = (e) => {
       for (const t of e.changedTouches) {
         for (const key of ['move', 'aim']) {
           const s = this.sticks[key];
           if (s.active && s.id === t.identifier) {
-            s.active = false; s.dx = s.dy = 0; s.id = -1;
+            s.active = false; s.dx = 0; s.dy = 0; s.id = -1;
+            if (key === 'aim') this.fireButton = false;
           }
         }
       }
       if (e.cancelable) e.preventDefault();
     };
-    this.canvas.addEventListener('touchstart', ts, { passive: false });
-    this.canvas.addEventListener('touchmove', tm, { passive: false });
-    this.canvas.addEventListener('touchend', te, { passive: false });
-    this.canvas.addEventListener('touchcancel', te, { passive: false });
+    this.canvas.addEventListener('touchstart', start, { passive: false });
+    this.canvas.addEventListener('touchmove', move, { passive: false });
+    this.canvas.addEventListener('touchend', end, { passive: false });
+    this.canvas.addEventListener('touchcancel', end, { passive: false });
   }
 }

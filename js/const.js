@@ -101,6 +101,34 @@ export const SPAWN_TABLE = [
   { wave: 13, mix: { walker: 3, runner: 3, spitter: 2, boomer: 2, brute: 2 } },
 ];
 
+// ------------------------------------------------------------------- 3D view
+export const VIEW3D = {
+  S: 0.05,                 // world units (the sim runs in ~px) -> metres
+  eye: 1.62,               // camera height
+  fov: 76,
+  near: 0.05,
+  far: 230,
+  fogDensity: 0.0135,
+  pitchLimit: 1.4,
+  lookSens: 0.0023,
+  touchLookSens: 0.0055,
+  maxDrawn: 60,            // hard cap on animated zombie models
+  cullFar: 62,             // metres: bodies this far out are hidden (elites are exempt)
+  maxPixelRatio: 1.75,
+  aimAssist: 0.035,        // radians of forgiveness around the crosshair
+  tracerLife: 0.07,
+  maxTracers: 64,
+  muzzleRight: 0.14,       // where the barrel sits relative to the eye, metres
+  muzzleDown: 0.11,
+  muzzleFwd: 0.55,
+  heights: { wall: 3.1, crate: 1.0, barrel: 0.95, car: 1.45, fence: 1.3 },
+  headshotMul: 2.4,
+  rise: 1.4,               // metres zombies climb out of the ground with
+  kickPitch: 0.012,
+  kickYaw: 0.004,
+};
+
+
 export const XP_BASE = 34;      // xp needed for level 2
 export const XP_GROWTH = 1.22;  // geometric growth per level
 export const MAX_PARTICLES = 700;
