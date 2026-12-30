@@ -140,6 +140,25 @@ else if (Math.abs(afterSwap.visible - withBoth.visible) > 2) {
   fail(`hiding a culled zombie must un-hide the one that took its place (${withBoth.visible} -> ${afterSwap.visible} visible)`);
 }
 
+// ---------------- the HUD overlay canvas that composites above the WebGL view
+{
+  const { strict } = await import('./browser-stub.mjs');
+  const { drawHudOverlay } = await import('../js/render.js');
+  const hudCanvas = document.getElementById('hud');
+  const ctx = hudCanvas.getContext('2d');
+  const before = strict.length;
+  for (let f = 0; f < 90; f++) {
+    api.step(1 / 60);
+    r3d.renderFrame(1 / 60, G.look);
+    G.look.yaw += 0.05;
+    drawHudOverlay(ctx, 1280, 720, 1 / 60);
+  }
+  if (strict.length > before) {
+    fail(`the 3D HUD overlay made ${strict.length - before} invalid canvas calls, first: ${strict[before]}`);
+  }
+  console.log('hud overlay ok — 90 frames, no invalid canvas ops');
+}
+
 // ---------------- pools must not grow without bound under churn
 const before = withBoth.seen;
 for (let f = 0; f < 400; f++) {

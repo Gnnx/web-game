@@ -10,13 +10,16 @@ no login. Serve the folder, open the page, shoot.
 
 ## Download the deploy zip
 
-Release **[v0.1.0](../../releases/tag/v0.1.0)** ships the built bundle, committed in the tree
-and tagged so the link never goes stale:
+Release **[v0.2.0](../../releases/tag/v0.2.0)** ships the built bundle (first-person 3D included,
+with three.js vendored so the page still fetches nothing external), committed in the tree and
+tagged so the link never goes stale:
 
 ```
-https://github.com/Gnnx/web-game/raw/v0.1.0/dead-zone-netlify-upload.zip   # 48 KB, drag into Netlify Drop
-https://github.com/Gnnx/web-game/raw/v0.1.0/dead-zone-source.zip          # full source + tests + server.js
+https://github.com/Gnnx/web-game/raw/v0.2.0/dead-zone-netlify-upload.zip   # 246 KB, drag into Netlify Drop
+https://github.com/Gnnx/web-game/raw/v0.2.0/dead-zone-source.zip           # full source + tests + server.js
 ```
+
+`v0.1.0` is the top-down-only build, kept tagged in case you want the version without WebGL.
 
 Drag that zip onto <https://app.netlify.com/drop> **without unzipping it** — `index.html` sits
 at the archive root, so the game is served at `https://<site>.netlify.app/` instead of
