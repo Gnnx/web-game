@@ -222,6 +222,18 @@ export function updatePlayer(p, dt, input) {
   // --- movement ---
   const mv = input.moveAxis;
   const speed = PLAYER.speed * s.speedMul;
+  // In top-down the input axes already *are* the world axes (the camera never rotates). In first
+  // person they are not: the camera swings with the aim, so W has to mean "walk into the screen"
+  // instead of "walk along +x". Without this, turning the view 180 degrees makes the keys run
+  // backwards — which is exactly the "controls are inverted" report.
+  // forward = (cos aim, sin aim), right = (-sin aim, cos aim) in the y-down sim frame, and the
+  // stick reports forward as -y, so the two contributions are:
+  let mvx = mv.x, mvy = mv.y;
+  if (G.view === '3d') {
+    const ca = Math.cos(p.aim), sa = Math.sin(p.aim);
+    mvx = -mv.x * sa - mv.y * ca;
+    mvy = mv.x * ca - mv.y * sa;
+  }
   if (p.dashT > 0) {
     p.dashT -= dt;
     const k = 0.55 + 0.45 * clamp01(p.dashT / PLAYER.dashTime);
@@ -229,8 +241,8 @@ export function updatePlayer(p, dt, input) {
     p.vy = Math.sin(p.dashA) * PLAYER.dashSpeed * k;
     if (Math.random() < 0.8) dust(p.x, p.y, 1);
   } else {
-    p.vx = damp(p.vx, mv.x * speed, PLAYER.accel, dt);
-    p.vy = damp(p.vy, mv.y * speed, PLAYER.accel, dt);
+    p.vx = damp(p.vx, mvx * speed, PLAYER.accel, dt);
+    p.vy = damp(p.vy, mvy * speed, PLAYER.accel, dt);
     if (p.reloadT > 0) { p.vx *= 0.93; p.vy *= 0.93; }
   }
   p.x += p.vx * dt;
@@ -242,7 +254,7 @@ export function updatePlayer(p, dt, input) {
   p.dashCd = Math.max(0, p.dashCd - dt);
   const dashPressed = input.consumePressed('Space') || input.consumePressed('ShiftLeft') || input.consumePressed('ShiftRight');
   if (dashPressed && p.dashCd <= 0 && p.dashT <= 0 && !p.dead) {
-    const a = mv.m > 0.15 ? Math.atan2(mv.y, mv.x) : p.aim;
+    const a = mv.m > 0.15 ? Math.atan2(mvy, mvx) : p.aim;
     p.dashA = a;
     p.dashT = PLAYER.dashTime;
     p.invuln = Math.max(p.invuln, PLAYER.dashInvuln + s.dashIFrames);

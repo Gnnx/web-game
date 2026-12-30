@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node server.js",
-    "test": "node test/imports.mjs && node test/html.mjs && node test/bundle.mjs . && node test/raycast.mjs && node test/scene3d.mjs && node test/input.mjs && node test/render3d.mjs && node test/threemode.mjs && node test/smoke.mjs",
+    "test": "node test/imports.mjs && node test/html.mjs && node test/bundle.mjs . && node test/raycast.mjs && node test/scene3d.mjs && node test/input.mjs && node test/feel.mjs && node test/render3d.mjs && node test/threemode.mjs && node test/perf.mjs && node test/smoke.mjs",
     "build": "rm -rf dist && mkdir -p dist && cp index.html styles.css dist/ && cp -R js dist/js && touch dist/.nojekyll"
   },
   "engines": {

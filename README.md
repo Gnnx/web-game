@@ -10,16 +10,18 @@ no login. Serve the folder, open the page, shoot.
 
 ## Download the deploy zip
 
-Release **[v0.2.0](../../releases/tag/v0.2.0)** ships the built bundle (first-person 3D included,
-with three.js vendored so the page still fetches nothing external), committed in the tree and
-tagged so the link never goes stale:
+Release **[v0.2.1](../../releases/tag/v0.2.1)** is the current build (first-person 3D, three.js
+vendored so the page still fetches nothing external), committed in the tree and tagged so the link
+never goes stale:
 
 ```
-https://github.com/Gnnx/web-game/raw/v0.2.0/dead-zone-netlify-upload.zip   # 246 KB, drag into Netlify Drop
-https://github.com/Gnnx/web-game/raw/v0.2.0/dead-zone-source.zip           # full source + tests + server.js
+https://github.com/Gnnx/web-game/raw/v0.2.1/dead-zone-netlify-upload.zip   # drag into Netlify Drop
+https://github.com/Gnnx/web-game/raw/v0.2.1/dead-zone-source.zip           # full source + tests + server.js
 ```
 
-`v0.1.0` is the top-down-only build, kept tagged in case you want the version without WebGL.
+`v0.2.0` was the first 3D release and `v0.1.0` the top-down-only build; both stay tagged, but
+**v0.2.1 fixes inverted horizontal mouse look, non-view-relative WASD and the frame-rate problems**,
+so use it unless you specifically want the older behaviour.
 
 Drag that zip onto <https://app.netlify.com/drop> **without unzipping it** — `index.html` sits
 at the archive root, so the game is served at `https://<site>.netlify.app/` instead of
@@ -92,10 +94,15 @@ blank screen.
 | Mute | `M` | 🔊 button |
 | **Switch view (3D ⇄ top-down)** | `V` | 🎥 button |
 
-**In 3D**, `W A S D` moves relative to where you are looking, the mouse is captured for
-look-around, and your crosshair *is* your aim: head shots are aimable and cover height matters.
-Click the arena to capture the pointer (`Esc` releases it and pauses); the on-screen hint tells
-you when it is not captured. If WebGL is unavailable the game stays top-down, so the 3D path can
+**In 3D**, `W A S D` moves relative to where you are looking (`W` walks into the screen at any
+yaw, `A`/`D` strafe), the mouse turns the camera, and your crosshair *is* your aim: head shots are
+aimable and cover height matters.
+
+The game asks to capture the pointer as soon as a run is playable — the click that starts it, then
+any click or keypress — but **capture is never required**: if the browser refuses it (or you press
+`Esc`), hold the left button and drag to look instead, and the fire button keeps working. Losing
+the capture no longer pauses the run. `Esc` / `P` pauses explicitly. The on-screen hint tells you
+when the pointer is free. If WebGL is unavailable the game stays top-down, so the 3D path can
 never be the reason the page does not work.
 
 On touch devices the game shows virtual sticks automatically (`body.touch`) and uses
@@ -179,6 +186,17 @@ files**, so first paint is instant and the whole game is a few dozen kilobytes o
 * **One boot, one renderer.** `main.js` auto-boots on import, so `boot()` is idempotent and
   `enable3D()` shares an in-flight promise: two callers used to build two WebGL contexts and two
   simulation loops, which is exactly the kind of leak that only shows up as a hot laptop.
+* **Lights are a per-pixel cost, so they are pooled.** A forward renderer shades *every* light for
+  *every* fragment of every lit material — range, intensity and on-screen position are irrelevant
+  to that bill. Six lamp posts once meant six point lights over the whole arena and first-person
+  crawled on integrated GPUs; now the lamps share a pool of at most three lights that `render3d.js`
+  parks on the nearest ones each frame. The pool size never changes at runtime, because adding or
+  removing a light recompiles every lit shader.
+* **Quality is measured, not guessed.** Nothing can know a player's GPU from here, so
+  `render3d.js` watches the frame times it is handed and walks a small ladder — drawing-buffer
+  scale first, lights second — then gives quality back when frames are cheap. It waits out the
+  first 45 frames so shader-compile hitching is not mistaken for a slow device, and cools down in
+  both directions so it cannot oscillate. `node test/perf.mjs` asserts both directions.
 * **Fixed 1/60 timestep** with an accumulator (max 5 catch-up steps), so physics behave the
   same at 30 or 144 Hz. Rendering is separate from simulation.
 * **Module graph is acyclic on purpose.** `state.js`/`const.js`/`utils.js` import nothing;
@@ -211,6 +229,8 @@ The suite runs in this order:
 | `input.mjs` | pointer lock rules, drag-look, and that input follows the *visible* canvas |
 | `render3d.mjs` | loads the real three.js with only `WebGLRenderer` faked, then runs 600 frames of the live scene graph and fails on non-finite transforms, hide-only pools or leaked meshes |
 | `threemode.mjs` | 200 s of real first-person play with no GPU: mouse-look → hitscan → damage → waves, plus the anti-stall guarantee |
+| `feel.mjs` | drives the **real animation-frame loop** to check the controls: a rightward mouse move must rotate the camera toward `forward × up` (the mirror-image signature of an inverted yaw), `W` must walk along the view direction at every yaw, look/fire must work with no pointer lock, and losing the lock must not pause |
+| `perf.mjs` | per-frame CPU budget plus the GPU-facing bill: lights in the render state, `needsUpdate` writes, allocations, and that the adaptive-quality ladder reacts to late frames |
 | `smoke.mjs` | the whole game across menu, run, level-ups, death, restart, all six zombie types and touch |
 
 `test/smoke.mjs` stubs `document`/`window`/Canvas2D and boots the **real** modules, then plays

@@ -11,7 +11,43 @@ export const rendererLog = { created: [], frames: [], disposed: 0 };
  */
 export const alloc = { Vector3: 0, Quaternion: 0, Matrix4: 0, Color: 0 };
 
+/**
+ * Every `material.needsUpdate = true` forces three.js to rebuild the program cache key and
+ * re-upload uniforms; every `texture.needsUpdate = true` re-uploads the pixel data. Both are
+ * invisible to a CPU stopwatch but very visible to a weak GPU, so the frame tests assert they
+ * stay at zero in steady state. Counted by shadowing the real accessor on the prototype.
+ */
+export const uploads = { material: 0, texture: 0 };
+
+
 import * as REAL from '../js/vendor/three.module.min.js';
+
+/**
+ * `needsUpdate` lives on the base class (`Material.prototype`, `Texture.prototype`), so the
+ * accessor has to be found up the prototype chain and then shadowed on the leaf class — shadowing
+ * a property that does not exist there would leave the counter silently stuck at zero.
+ */
+function countWrites(cls, field, bucket) {
+  if (!cls || !cls.prototype) return;
+  let owner = cls.prototype, has;
+  while (owner && !(has = Object.getOwnPropertyDescriptor(owner, field))) owner = Object.getPrototypeOf(owner);
+  if (!has || !has.set) return false;
+  Object.defineProperty(cls.prototype, field, {
+    configurable: true,
+    get() { return has.get ? has.get.call(this) : undefined; },
+    set(v) { if (v) uploads[bucket]++; has.set.call(this, v); },
+  });
+  return true;
+}
+const instrumented = [
+  countWrites(REAL.SpriteMaterial, 'needsUpdate', 'material'),
+  countWrites(REAL.MeshStandardMaterial, 'needsUpdate', 'material'),
+  countWrites(REAL.MeshBasicMaterial, 'needsUpdate', 'material'),
+  countWrites(REAL.CanvasTexture, 'needsUpdate', 'texture'),
+];
+if (!instrumented.every(Boolean)) {
+  throw new Error('three.js API changed: could not instrument needsUpdate — perf assertions would be meaningless');
+}
 
 export class Vector3 extends REAL.Vector3 {
   constructor(...a) { super(...a); alloc.Vector3++; }
