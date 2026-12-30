@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0d1013">
+<meta name="description" content="DEAD ZONE — a browser zombie survival shooter. No install, no login: just load the page and start shooting.">
+<title>DEAD ZONE — Zombie Survival Shooter</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='6' fill='%230d1013'/><circle cx='16' cy='15' r='9' fill='%234d6b3c'/><circle cx='12.5' cy='13' r='2' fill='%23ff3b30'/><circle cx='19.5' cy='13' r='2' fill='%23ff3b30'/><path d='M11 21h10' stroke='%230d1013' stroke-width='2.4'/></svg>">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <canvas id="game" aria-label="Dead Zone game canvas"></canvas>
+  <!-- second canvas holds the WebGL scene; exactly one of the two is visible at a time -->
+  <canvas id="gl" aria-label="Dead Zone 3D view"></canvas>
+  <canvas id="hud" class="hud-canvas" aria-hidden="true"></canvas>
+  <div id="reticle" class="reticle" aria-hidden="true"><i></i></div>
+  <div id="lock-hint" class="lock-hint">CLICK TO LOOK AROUND · ESC TO PAUSE</div>
+
+  <!-- transient wave banner -->
+  <div id="banner" class="banner" aria-live="polite">
+    <div id="banner-main"></div>
+    <div id="banner-sub"></div>
+  </div>
+
+  <div id="intermission" class="intermission"></div>
+
+
+  <div class="icon-row">
+    <button id="view-btn" class="icon-btn2" title="Toggle 3D / top-down (V)">3D</button>
+    <button id="pause-btn" class="icon-btn2" title="Pause (Esc)">❚❚</button>
+    <button id="mute-btn" class="icon-btn2" title="Mute (M)">🔊</button>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <!-- ------------------------------ main menu ------------------------------ -->
+  <section id="menu" class="overlay show">
+    <div class="panel menu-panel">
+      <div class="eyebrow">browser survival · no install</div>
+      <h1 class="title">DEAD<span>ZONE</span></h1>
+      <p class="tagline">First-person. The horde pours in through the perimeter, wave after wave — shoot, loot, upgrade, and hold the line.</p>
+
+      <div class="controls">
+        <div class="ctrl"><span class="keys"><b>W</b><b>A</b><b>S</b><b>D</b></span><em>move</em></div>
+        <div class="ctrl"><span class="keys"><b>MOUSE</b></span><em>aim (3D look)</em></div>
+        <div class="ctrl"><span class="keys"><b>CLICK</b></span><em>shoot</em></div>
+        <div class="ctrl"><span class="keys"><b>SPACE</b></span><em>dash</em></div>
+        <div class="ctrl"><span class="keys"><b>R</b></span><em>reload</em></div>
+        <div class="ctrl"><span class="keys"><b>Q</b><b>E</b></span><em>swap gun</em></div>
+        <div class="ctrl"><span class="keys"><b>ESC</b></span><em>pause</em></div>
+        <div class="ctrl"><span class="keys"><b>M</b></span><em>mute</em></div>
+        <div class="ctrl"><span class="keys"><b>V</b></span><em>3D / top-down</em></div>
+      </div>
+
+      <button id="start-btn" class="btn primary">START RUN</button>
+      <div class="menu-foot">
+        <div class="best">BEST <b id="best-score">0</b></div>
+        <div class="hint">on phones: left thumb moves, right thumb aims &amp; fires</div>
+      </div>
+
+      <div class="threats">
+        <div class="threat"><i class="dot" style="background:#8fae6b"></i>walker</div>
+        <div class="threat"><i class="dot" style="background:#c9915f"></i>runner</div>
+        <div class="threat"><i class="dot" style="background:#a97fd6"></i>spitter</div>
+        <div class="threat"><i class="dot" style="background:#a4bd5a"></i>boomer</div>
+        <div class="threat"><i class="dot" style="background:#7f9aab"></i>brute</div>
+        <div class="threat"><i class="dot" style="background:#b8697a"></i>boss · every 5th wave</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ---------------------------- upgrade picker ---------------------------- -->
+  <section id="cards" class="overlay cards-overlay">
+    <div class="cards-head">
+      <div class="eyebrow">level up</div>
+      <h2>CHOOSE AN UPGRADE</h2>
+    </div>
+    <div id="card-wrap" class="card-wrap"></div>
+    <div class="cards-foot">press <b>1</b> · <b>2</b> · <b>3</b></div>
+  </section>
+
+  <!-- -------------------------------- pause -------------------------------- -->
+  <section id="pause" class="overlay">
+    <div class="panel small">
+      <h2 class="pause-title">PAUSED</h2>
+      <ul id="owned-list" class="owned-list"></ul>
+      <div class="row">
+        <button id="resume-btn" class="btn primary">RESUME</button>
+        <button id="quit-btn" class="btn ghost">ABANDON RUN</button>
+      </div>
+      <div class="hint">esc resumes · m mutes</div>
+    </div>
+  </section>
+
+  <!-- ------------------------------- game over ------------------------------ -->
+  <section id="over" class="overlay">
+    <div class="panel over-panel">
+      <div class="eyebrow">run terminated</div>
+      <h2 class="over-title">YOU DIED</h2>
+      <div id="final-stats" class="final-stats"></div>
+      <button id="play-again" class="btn primary big">RUN IT BACK</button>
+      <div class="hint">or press <b>ENTER</b></div>
+    </div>
+  </section>
+</div>
+
+<script>
+  // ES modules need an http(s) origin. If the file was double-clicked, tell the player
+  // the one command that fixes it instead of showing a blank screen.
+  if (location.protocol === 'file:') {
+    var m = document.getElementById('menu');
+    if (m) {
+      m.classList.add('show');
+      m.innerHTML = '<div class="panel"><div class="eyebrow">local file</div>' +
+        '<h1 class="title">DEAD<span>ZONE</span></h1>' +
+        '<p class="tagline">This page loads as ES modules, which browsers refuse to run from ' +
+        '<code>file://</code>. Serve the folder and refresh:</p>' +
+        '<pre style="text-align:left;background:#0b0f13;border:1px solid rgba(255,255,255,.1);' +
+        'padding:14px;border-radius:10px;overflow:auto;color:#ffcb3d">' +
+        'node server.js   # or:  python3 -m http.server 8000</pre>' +
+        '<p class="hint">then open http://localhost:8000</p></div>';
+    }
+  }
+</script>
+<script type="module" src="js/main.js"></script>
+<noscript><p style="color:#fff;padding:2rem;font-family:monospace">DEAD ZONE needs JavaScript.</p></noscript>
+</body>
+</html>

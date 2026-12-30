@@ -1,0 +1,19 @@
+# Netlify only needs to know which folder to publish — there is no build step to speak of.
+# Drag-and-drop of the staged folder (or its zip) works too; this file covers the
+# "connect repository" and `netlify deploy` paths.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  # no dependencies to install; skip the empty-install log noise
+  NPM_INSTALL_FLAGS = "--no-audit --no-fund"
+
+# immutable hashed assets are not used here, so keep caching modest and correct
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Cache-Control = "public, max-age=300"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
