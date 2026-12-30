@@ -116,10 +116,36 @@ body.view-3d .reticle { display: block; }
   box-shadow: 0 0 6px rgba(124, 224, 255, 0.8);
 }
 body.view-3d .reticle.hide { display: none; }
+/* shown whenever first-person is live but the pointer is not captured */
+.lock-hint {
+  position: absolute;
+  top: 58%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 9px 16px;
+  border: 1px solid rgba(124, 224, 255, 0.34);
+  border-radius: 999px;
+  background: rgba(6, 10, 14, 0.8);
+  color: #bfe6ff;
+  font: 700 12px/1 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  letter-spacing: 0.12em;
+  display: none;
+  pointer-events: none;
+  z-index: 5;
+}
+.lock-hint.show { display: block; }
+body.view-3d .reticle.unlocked { opacity: 0.45; }
 /* hit feedback without touching the canvas */
-.reticle.hit::after,
-.reticle.hit::before { background: #ff6b6b; }
-.reticle.hit i { background: #ff6b6b; box-shadow: 0 0 10px rgba(255, 107, 107, 0.9); }
+/* only the dot and the arms change colour: the ::before ring has no transition, so a class
+   removal that leaves it identical never triggers a repaint and it would look stuck */
+.reticle i { transition: width 0.08s ease-out, height 0.08s ease-out, background 0.14s ease-out; }
+.reticle.hit::after { background: #ff6b6b; }
+.reticle.hit i {
+  width: 9px;
+  height: 9px;
+  background: #ff6b6b;
+  box-shadow: 0 0 10px rgba(255, 107, 107, 0.9);
+}
 
 /* ------------------------------- overlays ------------------------------- */
 

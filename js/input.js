@@ -24,7 +24,35 @@ export class Input {
       aim: { id: -1, cx: 0, cy: 0, x: 0, y: 0, dx: 0, dy: 0, active: false },
     };
     this._lastTap = 0;
-    this._bind();
+    this._surface = null;
+    this._bindWindow();
+    this.setSurface(canvas);
+  }
+
+  /**
+   * Point every element-scoped listener at the canvas that is actually on screen. In 3D mode
+   * that is the WebGL canvas; the 2D one is display:none, and events never reach a hidden
+   * element, so clicking would do nothing without this.
+   */
+  setSurface(el) {
+    if (!el || el === this._surface) return;
+    if (this._surface) {
+      const old = this._surface;
+      old.removeEventListener('mousedown', this._onMouseDown);
+      old.removeEventListener('contextmenu', this._onContextMenu);
+      old.removeEventListener('touchstart', this._onTouchStart);
+      old.removeEventListener('touchmove', this._onTouchMove);
+      old.removeEventListener('touchend', this._onTouchEnd);
+      old.removeEventListener('touchcancel', this._onTouchEnd);
+    }
+    this._surface = el;
+    this.canvas = el;
+    el.addEventListener('mousedown', this._onMouseDown);
+    el.addEventListener('contextmenu', this._onContextMenu);
+    el.addEventListener('touchstart', this._onTouchStart, { passive: false });
+    el.addEventListener('touchmove', this._onTouchMove, { passive: false });
+    el.addEventListener('touchend', this._onTouchEnd, { passive: false });
+    el.addEventListener('touchcancel', this._onTouchEnd, { passive: false });
   }
 
   get moveAxis() {
@@ -81,7 +109,74 @@ export class Input {
     if (document.exitPointerLock && this.locked) document.exitPointerLock();
   }
 
-  _bind() {
+  _rect = () => (this._surface ? this._surface.getBoundingClientRect() : { left: 0, top: 0 });
+
+  _onMouseDown = (e) => {
+    if (e.button !== 0) return;
+    const r = this._rect();
+    this.mouse.x = e.clientX - r.left;
+    this.mouse.y = e.clientY - r.top;
+    this.mouse.down = true;
+    if (this.threeD && !this.touch) this.requestLock();
+  };
+
+  _onContextMenu = (e) => e.preventDefault();
+
+  _onTouchStart = (e) => {
+    if (!this.touch) { this.touch = true; document.body.classList.add('touch'); }
+    const rect = this._rect();
+    const now = performance.now();
+    for (const t of e.changedTouches) {
+      const p = { x: t.clientX - rect.left, y: t.clientY - rect.top };
+      const side = p.x < this.view.w * 0.42 ? 'move' : 'aim';
+      const st = this.sticks[side];
+      st.id = t.identifier; st.cx = p.x; st.cy = p.y; st.x = p.x; st.y = p.y;
+      st.active = true; st.dx = 0; st.dy = 0;
+      if (side === 'aim') {
+        this.fireButton = true;
+        if (now - this._lastTap < 260) this.pressed.add('Space'); // double tap = dash
+        this._lastTap = now;
+      }
+    }
+    e.preventDefault();
+  };
+
+  _onTouchMove = (e) => {
+    const rect = this._rect();
+    for (const t of e.changedTouches) {
+      for (const key of ['move', 'aim']) {
+        const st = this.sticks[key];
+        if (!(st.active && st.id === t.identifier)) continue;
+        const p = { x: t.clientX - rect.left, y: t.clientY - rect.top };
+        const pdx = p.x - st.x, pdy = p.y - st.y;
+        st.x = p.x; st.y = p.y;
+        if (key === 'aim' && this.threeD) {
+          this.look.dx += pdx; this.look.dy += pdy;
+        } else {
+          let dx = st.x - st.cx, dy = st.y - st.cy;
+          const m = Math.hypot(dx, dy) || 1;
+          const mag = clamp((m - 8) / 54, 0, 1);
+          st.dx = (dx / m) * mag; st.dy = (dy / m) * mag;
+        }
+      }
+    }
+    e.preventDefault();
+  };
+
+  _onTouchEnd = (e) => {
+    for (const t of e.changedTouches) {
+      for (const key of ['move', 'aim']) {
+        const st = this.sticks[key];
+        if (st.active && st.id === t.identifier) {
+          st.active = false; st.dx = 0; st.dy = 0; st.id = -1;
+          if (key === 'aim') this.fireButton = false;
+        }
+      }
+    }
+    if (e.cancelable) e.preventDefault();
+  };
+
+  _bindWindow() {
     window.addEventListener('keydown', (e) => {
       if (e.repeat) return;
       this.keys.add(e.code);
@@ -108,72 +203,7 @@ export class Input {
         this.mouse.y = e.clientY - r.top;
       }
     });
-    this.canvas.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      const r = rect();
-      this.mouse.x = e.clientX - r.left;
-      this.mouse.y = e.clientY - r.top;
-      this.mouse.down = true;
-      if (this.threeD && !this.touch) this.requestLock();
-    });
     window.addEventListener('mouseup', (e) => { if (e.button === 0) this.mouse.down = false; });
     window.addEventListener('wheel', (e) => { this.wheel += Math.sign(e.deltaY); }, { passive: true });
-    this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-
-    // ------- touch: left half = move stick, right half = drag-look + fire -------
-    const grab = (t) => ({ x: t.clientX - rect().left, y: t.clientY - rect().top });
-    const start = (e) => {
-      if (!this.touch) { this.touch = true; document.body.classList.add('touch'); }
-      const now = performance.now();
-      for (const t of e.changedTouches) {
-        const p = grab(t);
-        const side = p.x < this.view.w * 0.42 ? 'move' : 'aim';
-        const s = this.sticks[side];
-        s.id = t.identifier; s.cx = p.x; s.cy = p.y; s.x = p.x; s.y = p.y;
-        s.active = true; s.dx = 0; s.dy = 0;
-        if (side === 'aim') {
-          this.fireButton = true;
-          if (now - this._lastTap < 260) this.pressed.add('Space'); // double tap = dash
-          this._lastTap = now;
-        }
-      }
-      e.preventDefault();
-    };
-    const move = (e) => {
-      for (const t of e.changedTouches) {
-        for (const key of ['move', 'aim']) {
-          const s = this.sticks[key];
-          if (!(s.active && s.id === t.identifier)) continue;
-          const p = grab(t);
-          const pdx = p.x - s.x, pdy = p.y - s.y;
-          s.x = p.x; s.y = p.y;
-          if (key === 'aim' && this.threeD) {
-            this.look.dx += pdx; this.look.dy += pdy;
-          } else {
-            let dx = s.x - s.cx, dy = s.y - s.cy;
-            const m = Math.hypot(dx, dy) || 1;
-            const mag = clamp((m - 8) / 54, 0, 1);
-            s.dx = (dx / m) * mag; s.dy = (dy / m) * mag;
-          }
-        }
-      }
-      e.preventDefault();
-    };
-    const end = (e) => {
-      for (const t of e.changedTouches) {
-        for (const key of ['move', 'aim']) {
-          const s = this.sticks[key];
-          if (s.active && s.id === t.identifier) {
-            s.active = false; s.dx = 0; s.dy = 0; s.id = -1;
-            if (key === 'aim') this.fireButton = false;
-          }
-        }
-      }
-      if (e.cancelable) e.preventDefault();
-    };
-    this.canvas.addEventListener('touchstart', start, { passive: false });
-    this.canvas.addEventListener('touchmove', move, { passive: false });
-    this.canvas.addEventListener('touchend', end, { passive: false });
-    this.canvas.addEventListener('touchcancel', end, { passive: false });
   }
 }

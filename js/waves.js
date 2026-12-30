@@ -8,7 +8,7 @@
 
 import { G } from './state.js';
 import { SPAWN_TABLE, WEAPONS, MAX_ZOMBIES, VIEW3D } from './const.js';
-import { rand, weightedPick, TAU } from './utils.js';
+import { rand, weightedPick, TAU, clamp } from './utils.js';
 import { spawnZombie } from './zombies.js';
 import { world } from './world.js';
 import { scatterPickups } from './pickups.js';
@@ -16,6 +16,7 @@ import { giveAmmo } from './player.js';
 import { damageZombie, healPlayer } from './harm.js';
 import { audio } from './audio.js';
 import { shake } from './camera.js';
+import { dust } from './fx.js';
 
 const COST = { walker: 1, runner: 1.2, spitter: 2.2, boomer: 2.4, brute: 5, boss: 30 };
 
@@ -222,8 +223,9 @@ export function updateWaves(dt) {
 
   // --- pressure valve: stragglers that nobody is fighting converge on the player ---
   const remaining = G.zombies.length + G.spawnQueue.length;
-  const stalled = G.time - (G.lastKillTime || 0) > 5;
-  const dragging = G.time - (G.waveStartTime || 0) > 60;
+  const sinceKill = G.time - Math.max(G.lastKillTime || 0, G.waveStartTime || 0);
+  const stalled = sinceKill > 10;
+  const dragging = G.time - (G.waveStartTime || 0) > 45;
   if (remaining <= 8 && remaining > 0 && (stalled || dragging)) {
     for (const z of G.zombies) {
       if (!z.hunt) {
@@ -236,9 +238,24 @@ export function updateWaves(dt) {
       say('CONVERGENCE', 'the horde knows where you are', 'boss', 1800);
     }
   }
-  // hard stop: no wave may ever outlast its time budget
-  if (!G.spawnQueue.length && G.time - (G.waveStartTime || 0) > 90) {
-    for (const z of G.zombies) if (z.type !== 'boss') damageZombie(z, 1e9, { showNumbers: false });
+  // A wave must never turn into a hunt for a zombie that is wedged behind geometry: in first
+  // person the player has no good way to finish it and the run stalls. So the leftovers are
+  // brought back into play first (their damage is preserved, so nothing the player did is
+  // wasted), and only removed outright if that still produced nothing.
+  if (!G.spawnQueue.length && remaining <= 8 && remaining > 0) {
+    if (sinceKill > 15) {
+      for (const z of G.zombies) {
+        if (z.type === 'boss' || z.pulled) continue;
+        z.pulled = true;
+        pullStraggler(z, G.player);
+      }
+    }
+    if (sinceKill > 40) {
+      for (const z of G.zombies.slice()) if (z.type !== 'boss') despawnStraggler(z);
+    }
+  }
+  if (!G.spawnQueue.length && G.time - (G.waveStartTime || 0) > 75) {
+    for (const z of G.zombies.slice()) if (z.type !== 'boss') despawnStraggler(z);
   }
 
   G.spawnTimer += dt;
@@ -263,6 +280,42 @@ export function updateWaves(dt) {
   }
 
   if (!G.spawnQueue.length && !G.zombies.length) completeWave();
+}
+
+/**
+ * Relocate a straggler to clear ground near the player, keeping its health. A zombie stuck behind
+ * a wall is otherwise unfinishable, which is how a wave can hang forever.
+ */
+function pullStraggler(z, p) {
+  if (!p || p.dead) return false;
+  const m = 130;
+  const a0 = rand(TAU, 0);
+  for (let i = 0; i < 18; i++) {
+    const ang = a0 + (i * TAU) / 18;
+    const d = rand(470, 250);
+    const x = clamp(p.x + Math.cos(ang) * d, m, world.w - m);
+    const y = clamp(p.y + Math.sin(ang) * d, m, world.h - m);
+    if (blockedAt(x, y, z.r + 14)) continue;
+    dust(z.x, z.y, 6);
+    z.x = x; z.y = y; z.vx = 0; z.vy = 0;
+    z.hunt = true; z.target = null; z.stuckT = 0; z.spawnT = 0.25;
+    dust(z.x, z.y, 6);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Take a stuck straggler out of the wave without crediting the player: it must not award score,
+ * XP or a kill, or a stalled wave silently becomes a farming loop.
+ */
+function despawnStraggler(z) {
+  if (!z || z.dead) return;
+  z.dead = true;
+  z.despawned = true;
+  const i = G.zombies.indexOf(z);
+  if (i >= 0) G.zombies.splice(i, 1);
+  dust(z.x, z.y, 8);
 }
 
 export function completeWave() {

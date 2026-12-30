@@ -65,6 +65,8 @@ export function resolveShot(origin, dir, spec) {
       G.headshots = (G.headshots || 0) + 1;
       audio.hit(2.4);
       dmgText(b.x, b.y + 24, 'HEADSHOT', '#ffe66d', 19);
+      // the reticle lives in the DOM, so the view layer is told through the event hook
+      if (G.onEvent) G.onEvent('headshot', { x: b.x, y: b.y, zone: part ? part.key : 'head' });
     }
     hitZombie(b, shot.zombie, [b.x, b.y, shot.point[1]]);
     // impact splash at the true height, so blood arcs off a headshot differently to a leg shot

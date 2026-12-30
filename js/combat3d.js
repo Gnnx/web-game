@@ -11,7 +11,6 @@ import { clamp } from './utils.js';
 
 const S = VIEW3D.S;
 // metres of tolerance for treating overlapping zone volumes as one hit surface
-const HIT_BAND = 0.5;
 
 /**
  * Is a point inside a hit volume from hitSpheres? Shared by the tests and the renderer so
@@ -153,23 +152,43 @@ export function castShot(origin, dir, opts = {}) {
     if (t > -1 && t < wallT) { wallT = t; wallBox = b; }
   }
 
-  // Then bodies. One shot can clip several overlapping zone volumes, so the impact distance is
-  // the nearest surface while the *part* is the highest-priority zone hit within a band of it:
-  // a ray that grazes both skull and shoulder scores the headshot it looks like.
-  let bestT = Infinity, bestZ = null, bestPri = -1, bestPart = null;
+  // Then bodies, in two stages.
+  //
+  // 1) Which body: the nearest *surface* along the ray, so a zombie standing in front of another
+  //    one absorbs the shot.
+  // 2) Which part: at close range the zone volumes overlap along the ray (a steep up-close ray to
+  //    the skull passes through the thighs first), so nearest-surface alone would credit legs for
+  //    a shot aimed dead at the head. Instead credit the volume the ray is actually pointing into,
+  //    measured by how closely its centre aligns with the ray. That is also what the player
+  //    perceives, and it stops a grazed torso from being upgraded into a free headshot.
+  let bestT = Infinity, bestZ = null;
+  const cands = [];
   for (const z of G.zombies) {
     if (z.dead) continue;
     const zx = z.x * S, zz = z.y * S;
     for (const hs of hitSpheres(z)) {
       const t = volumeHitT(ox, oy, oz, dx, dy, dz, hs, [zx, 0, zz]);
       if (t < 0 || t >= wallT) continue;
-      const pri = PART_PRIORITY[hs.key];
-      if (t < bestT - HIT_BAND) { bestT = t; bestZ = z; bestPri = pri; bestPart = hs; }
-      else if (t <= bestT + HIT_BAND && z === bestZ && pri > bestPri) { bestPri = pri; bestPart = hs; }
+      if (t < bestT) { bestT = t; bestZ = z; }
+      cands.push({ z, hs, t, cx: zx + hs.c[0], cy: hs.c[1], cz: zz + hs.c[2] });
     }
   }
 
   if (bestZ) {
+    // Rank by how squarely the ray points into each candidate volume; zone priority only decides
+    // genuine ties (sub-degree differences), so aiming at the legs never reads as a chest shot.
+    const TIE = 0.02;                                    // radians of ambiguity treated as equal aim
+    let bestPart = null, bestAng = Infinity, bestPri = -1;
+    for (const c of cands) {
+      if (c.z !== bestZ) continue;
+      const vx = c.cx - ox, vy = c.cy - oy, vz = c.cz - oz;
+      const l = Math.hypot(vx, vy, vz) || 1;
+      const ang = Math.acos(Math.min(1, Math.max(-1, (vx * dx + vy * dy + vz * dz) / l)));
+      const pri = PART_PRIORITY[c.hs.key];
+      if (ang < bestAng - TIE || (ang <= bestAng + TIE && pri > bestPri)) {
+        bestAng = ang; bestPri = pri; bestPart = c.hs;
+      }
+    }
     const point = [ox + dx * bestT, oy + dy * bestT, oz + dz * bestT];
     return { hit: 'zombie', point, dist: bestT, zombie: bestZ, part: bestPart, dir: [dx, dy, dz] };
   }

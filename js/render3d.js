@@ -43,6 +43,17 @@ const tmpMat = new THREE.Matrix4();
 const tmpVec = new THREE.Vector3();
 const tmpQuat = new THREE.Quaternion();
 const tmpColor = new THREE.Color();
+
+/**
+ * THREE.Color cannot carry alpha and logs a warning every time it is handed an rgba() string
+ * (fx.js uses those for particles). The per-instance colour already encodes the fade, so pass the
+ * opaque form through instead of letting three reject the alpha on each particle each frame.
+ */
+const RGBA = /^rgba\(\s*([^,]+,\s*[^,]+,\s*[^,]+)\s*,\s*[\d.]+\s*\)$/;
+function cssColor(v) {
+  const m = RGBA.exec(String(v == null ? '' : v).trim());
+  return m ? `rgb(${m[1]})` : (v || '#ffffff');
+}
 const AXIS_Z = new THREE.Vector3(0, 0, 1);
 
 // ------------------------------------------------------------------ probing
@@ -416,7 +427,7 @@ function syncParticles() {
     tmpQuat.setFromAxisAngle(AXIS_Z, p.rot || 0);
     tmpMat.compose(tmpVec, tmpQuat, new THREE.Vector3(sx, sy, sz));
     partMesh.setMatrixAt(k, tmpMat);
-    tmpColor.set(p.color || '#ffffff');
+    tmpColor.set(cssColor(p.color));
     if (p.kind === 'smoke') tmpColor.multiplyScalar(0.6);
     tmpColor.multiplyScalar(0.35 + t * 0.9);
     partMesh.setColorAt(k, tmpColor);
@@ -508,7 +519,7 @@ function syncTracers() {
       new THREE.Vector3(w, w, len)
     );
     tracerMesh.setMatrixAt(k, tmpMat);
-    tmpColor.set(t.color || '#ffd166').multiplyScalar(alpha);
+    tmpColor.set(cssColor(t.color) ).multiplyScalar(alpha);
     tracerMesh.setColorAt(k, tmpColor);
     k++;
   }
@@ -575,7 +586,7 @@ function syncViewModel(dt, look, p) {
   if (gear && gear.mag <= Math.max(1, Math.ceil((w.mag || 1) * 0.2))) {
     g.userData.accent.color.set(0xff5a5a);
   } else {
-    g.userData.accent.color.set(new THREE.Color(w.color));
+    g.userData.accent.color.set(cssColor(w.color));
   }
 }
 

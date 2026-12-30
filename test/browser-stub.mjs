@@ -62,8 +62,28 @@ export function makeCtx() {
   });
 }
 
+function listenerBag() {
+  const map = {};
+  return {
+    map,
+    add(type, fn) { (map[type] ||= []).push(fn); },
+    remove(type, fn) {
+      const a = map[type];
+      if (!a) return;
+      const i = a.indexOf(fn);
+      if (i >= 0) a.splice(i, 1);        // must really detach, or rebinding tests lie
+    },
+    emit(type, ev = {}) {
+      const out = { preventDefault() {}, stopPropagation() {}, ...ev };
+      (map[type] || []).slice().forEach((f) => f(out));
+      return out;
+    },
+  };
+}
+
 export function makeEl(tag = 'div', id = '') {
-  const listeners = {};
+  const L = listenerBag();
+  const listeners = L.map;
   return {
     tagName: tag.toUpperCase(), id, textContent: '', innerHTML: '', dataset: {}, style: {},
     children: [], clientWidth: 1280, clientHeight: 720, width: 0, height: 0,
@@ -76,17 +96,18 @@ export function makeEl(tag = 'div', id = '') {
     setAttribute() {}, getAttribute: () => null,
     appendChild(c) { this.children.push(c); return c; },
     querySelector: () => makeEl('div'), querySelectorAll: () => [],
-    addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
-    removeEventListener() {},
+    addEventListener: L.add,
+    removeEventListener: L.remove,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
     getContext: () => makeCtx(),
     requestPointerLock: () => true,
-    fire(type, ev = {}) { (listeners[type] || []).forEach((f) => f({ preventDefault() {}, ...ev })); },
+    fire: L.emit,
+    dispatchEvent: (ev) => { L.emit(ev.type, ev); return true; },
   };
 }
 
 const IDS = ['game', 'hud', 'menu', 'cards', 'card-wrap', 'pause', 'over', 'banner', 'banner-main',
-  'banner-sub', 'gl', 'reticle', 'best-score', 'final-stats', 'toast', 'mute-btn', 'pause-btn', 'view-btn',
+  'banner-sub', 'gl', 'reticle', 'lock-hint', 'best-score', 'final-stats', 'toast', 'mute-btn', 'pause-btn', 'view-btn',
   'owned-list', 'intermission', 'start-btn', 'play-again', 'resume-btn', 'quit-btn', 'fire-pad'];
 
 /** Installs window/document/localStorage/rAF globals. Returns handles for assertions. */
@@ -94,18 +115,22 @@ export function installBrowserStub() {
   const registry = {};
   for (const id of IDS) registry[id] = makeEl('div', id);
   const store = new Map();
+  const WL = listenerBag();
   global.window = {
     devicePixelRatio: 2, innerWidth: 1280, innerHeight: 720,
-    addEventListener() {}, removeEventListener() {},
+    addEventListener: WL.add, removeEventListener: WL.remove, dispatchEvent: (ev) => WL.emit(ev.type, ev),
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) },
   };
+  const DL = listenerBag();
   global.document = {
     hidden: false, pointerLockElement: null, body: makeEl('body'),
     getElementById: (id) => registry[id] || null,
     createElement: (t) => makeEl(t),
-    querySelectorAll: () => [], addEventListener() {}, exitPointerLock() {},
+    querySelectorAll: () => [], addEventListener: DL.add, removeEventListener: DL.remove,
+    dispatchEvent: (ev) => DL.emit(ev.type, ev), exitPointerLock() {},
   };
+  global.__dl = DL;
   global.localStorage = global.window.localStorage;
   global.performance = { now: () => Date.now() };
   global.requestAnimationFrame = global.window.requestAnimationFrame;

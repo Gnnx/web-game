@@ -1,11 +1,12 @@
 # DEAD ZONE — browser zombie survival shooter
 
-A top-down, twin-stick zombie survival game that runs from a single static page.
-No build step, no bundler, no dependencies, no login: serve the folder, open the page, shoot.
+A zombie survival shooter you can play in **first-person 3D** or **top-down twin-stick**,
+switching with `V`. It runs from a single static page: no build step, no bundler, no install,
+no login. Serve the folder, open the page, shoot.
 
 ![genre](https://img.shields.io/badge/genre-survival%20shooter-ff3b30)
-![deps](https://img.shields.io/badge/dependencies-0-46e07a)
-![canvas](https://img.shields.io/badge/rendering-canvas%202d-4fd1ff)
+![deps](https://img.shields.io/badge/dependencies-vendored%20three.js%20only-46e07a)
+![rendering](https://img.shields.io/badge/rendering-webgl%20%C2%B7%20canvas%202d-b9f24c)
 
 ## Download the deploy zip
 
@@ -81,13 +82,22 @@ blank screen.
 | Move | `W A S D` / arrows | left thumb stick |
 | Aim | mouse | right thumb stick (auto-aims when released) |
 | Shoot | hold left click | hold right stick |
-| Dash (i-frames) | `Space` / `Shift` | — |
+| Dash (i-frames) | `Space` / `Shift` | double-tap right side |
 | Reload | `R` | — |
 | Swap weapon | `Q` / `E` | — |
 | Pause | `Esc` / `P` | ❚❚ button |
 | Mute | `M` | 🔊 button |
+| **Switch view (3D ⇄ top-down)** | `V` | 🎥 button |
 
-On touch devices the game shows virtual sticks automatically (`body.touch`).
+**In 3D**, `W A S D` moves relative to where you are looking, the mouse is captured for
+look-around, and your crosshair *is* your aim: head shots are aimable and cover height matters.
+Click the arena to capture the pointer (`Esc` releases it and pauses); the on-screen hint tells
+you when it is not captured. If WebGL is unavailable the game stays top-down, so the 3D path can
+never be the reason the page does not work.
+
+On touch devices the game shows virtual sticks automatically (`body.touch`) and uses
+drag-to-look instead of pointer lock. Your last choice is remembered in `localStorage`
+(`dz-view`).
 
 ## The loop
 
@@ -119,7 +129,7 @@ index.html      shell + DOM overlays (menu, cards, pause, game over)
 styles.css      arcade UI skin
 server.js       optional zero-dependency static server
 js/
-  main.js       boot, fixed-timestep loop, run/pause/level-up/game-over state machine
+  main.js       boot, fixed-timestep loop, view switching, run/pause/level-up/game-over states
   const.js      tuning tables (weapons, zombie types, wave mixes, palette)
   utils.js      math, RNG, weighted pick, collision helpers, spatial grid
   state.js      the single mutable G object shared by every system (no imports → acyclic graph)
@@ -133,8 +143,15 @@ js/
   pickups.js    medkits / ammo / weapon crates, magnetised drops
   waves.js      budget-based wave director and intermissions
   upgrades.js   upgrade definitions, rarities, card rolls
-  render.js     all procedural canvas drawing (terrain, entities, effects)
+  render.js     all procedural canvas drawing for the top-down view (terrain, entities, effects)
   hud.js        canvas HUD: vitals, ammo, dash, minimap, hostiles
+  input.js      keyboard/mouse/touch intents, pointer lock, drag-look, surface rebinding
+  models3d.js   the shared model layout: proportions for the meshes AND the hitbox volumes
+  combat3d.js   hitscan maths for 3D (ray vs box volumes, cover height, aim assist, zones)
+  shoot3d.js    turns a hitscan result into damage, blood, tracers and floating numbers
+  scene3d.js    builds the three.js arena / zombie / pickup meshes (contains no WebGL calls)
+  render3d.js   the only module that needs WebGL: renderer, pools, camera, per-frame draw
+  vendor/       three.js r169 (MIT) plus its license, committed so nothing is fetched remotely
   ui.js         DOM overlays and banners
   audio.js      synthesized WebAudio SFX + adaptive bassline (no audio files)
 test/           headless harnesses (see below)
@@ -145,6 +162,20 @@ files**, so first paint is instant and the whole game is a few dozen kilobytes o
 
 ## Design notes
 
+* **The simulation stays 2D.** Zombies, bullets, AI and the arena live on the same `(x, y)`
+  plane; the 3D view maps sim units to metres (`VIEW3D.S = 0.05`) and uses height as a third
+  axis only for rendering and hitscan. One set of rules, one wave director and one balance pass
+  therefore serve both views instead of maintaining two games.
+* **Silhouette equals hitbox.** `models3d.js` is the only description of a zombie's proportions:
+  `scene3d.js` builds boxes from it and `combat3d.js` derives the hit volumes from the same
+  layout, so what you can hit can never drift from what you can see (asserted in
+  `test/scene3d.mjs` for every posed corner of every model part).
+* **Waves arrive from a direction.** In 3D each wave picks 1-3 perimeter *breaches* and spawns
+  there instead of in a ring around the player, so hordes are visible approaching from a side and
+  the wave kind (horde, pack hunt, siege, attrition) reads as a different shape of pressure.
+* **One boot, one renderer.** `main.js` auto-boots on import, so `boot()` is idempotent and
+  `enable3D()` shares an in-flight promise: two callers used to build two WebGL contexts and two
+  simulation loops, which is exactly the kind of leak that only shows up as a hot laptop.
 * **Fixed 1/60 timestep** with an accumulator (max 5 catch-up steps), so physics behave the
   same at 30 or 144 Hz. Rendering is separate from simulation.
 * **Module graph is acyclic on purpose.** `state.js`/`const.js`/`utils.js` import nothing;
@@ -160,9 +191,24 @@ files**, so first paint is instant and the whole game is a few dozen kilobytes o
 Headless harnesses — no browser needed:
 
 ```bash
-npm test                 # imports + markup + full game simulation
-node test/smoke.mjs 42   # simulation with a deterministic RNG seed
+npm test                    # imports, markup, self-containment, 3D maths, simulation
+node test/smoke.mjs 42      # one deterministic seed of the full game
+node test/raycast.mjs 7     # hitscan / hitbox suite on its own
 ```
+
+The suite runs in this order:
+
+| file | what it proves |
+| --- | --- |
+| `imports.mjs` | every named import resolves and the module graph stays acyclic |
+| `html.mjs` | ids/classes the code reaches for actually exist in `index.html` |
+| `bundle.mjs` | no remote URLs, no bare specifiers, every path relative (so any static host works) |
+| `raycast.mjs` | 5000 seeded shots: hitboxes contain their silhouettes, cover occludes by height, zones credit correctly |
+| `scene3d.mjs` | arena/zombie mesh construction and that the WebGL-free scene module never imports the renderer |
+| `input.mjs` | pointer lock rules, drag-look, and that input follows the *visible* canvas |
+| `render3d.mjs` | loads the real three.js with only `WebGLRenderer` faked, then runs 600 frames of the live scene graph and fails on non-finite transforms, hide-only pools or leaked meshes |
+| `threemode.mjs` | 200 s of real first-person play with no GPU: mouse-look → hitscan → damage → waves, plus the anti-stall guarantee |
+| `smoke.mjs` | the whole game across menu, run, level-ups, death, restart, all six zombie types and touch |
 
 `test/smoke.mjs` stubs `document`/`window`/Canvas2D and boots the **real** modules, then plays
 thousands of fixed-timestep frames with a bot (hold-fire, auto-aim, random strafing, dashing)
@@ -170,3 +216,10 @@ across the menu scene, a 260 s run, level-up picks, weapon swaps, pause, death, 
 all six zombie types, chain-detonating barrels and the touch stick paths. The canvas stub
 flags negative radii, non-finite coordinates and out-of-range alpha the way a real
 `CanvasRenderingContext2D` does, so drawing bugs surface here instead of in the browser.
+
+There is no headless WebGL here. `test/render3d.mjs` closes most of that gap by loading the real
+vendored three.js and replacing only `THREE.WebGLRenderer`, so the scene graph, instanced buffers,
+pooling and disposal all execute for real; what it cannot check is how the frame actually looks.
+Everything else — model layout, hitscan, zone credit, cover, view switching, wave pressure — runs
+on the real modules either way, and `test/threemode.mjs` plays a full first-person run with the
+renderer absent, which is the same code path a browser with no WebGL takes.

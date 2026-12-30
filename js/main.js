@@ -24,7 +24,15 @@ import {
 
 const KEY = 'dz-best-v1';
 
+/**
+ * The module auto-boots on import (see the bottom of this file), so a second boot() call — from
+ * a test harness, a hot reload, or an embedder — must return the same instance. Without this the
+ * page would run two fixed-timestep loops and allocate a second WebGL context.
+ */
+let instance = null;
+
 export function boot(canvas) {
+  if (instance && (!canvas || instance.canvas === canvas)) return instance;
   const ctx = canvas.getContext('2d', { alpha: false });
   const input = new Input(canvas);
 
@@ -34,6 +42,7 @@ export function boot(canvas) {
   // instead of failing at boot.
   let r3d = null;
   let gl3d = null;              // the WebGL canvas
+  const canGL = typeof document !== 'undefined';
   let viewFailed = false;
   // Start in the mode that is guaranteed to work; 3D is only adopted once it has actually
   // initialised. Otherwise the simulation would run a few frames believing it is first-person
@@ -43,8 +52,27 @@ export function boot(canvas) {
 
   const viewBtn = document.getElementById('view-btn');
   const reticle = document.getElementById('reticle');
+  let reticleT = 0;
+  const pulseReticle = () => {
+    if (!reticle) return;
+    reticle.classList.add('hit');
+    clearTimeout(reticleT);
+    reticleT = setTimeout(() => reticle.classList.remove('hit'), 130);
+  };
+  // shoot3d reports a headshot through this hook, which keeps the combat maths free of the DOM
+  G.onEvent = (type) => { if (type === 'headshot') pulseReticle(); };
   const hudCanvas = document.getElementById('hud');
   const hudCtx = hudCanvas && hudCanvas.getContext ? hudCanvas.getContext('2d') : null;
+
+  // pointer lock is the whole first-person feel: losing it mid-run means the mouse is free, so
+  // pause rather than leaving the player firing at whatever was under the cursor
+  input.onLockChange = (locked) => {
+    document.body.classList.toggle('locked', locked);
+    if (reticle) reticle.classList.toggle('unlocked', !locked);
+    const hint = document.getElementById('lock-hint');
+    if (hint) hint.classList.toggle('show', !locked && G.view === '3d' && G.mode === 'playing' && !input.touch);
+    if (!locked && G.mode === 'playing' && G.view === '3d' && !input.touch) togglePause();
+  };
 
   function readPref(key, fallback) {
     try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
@@ -65,8 +93,21 @@ export function boot(canvas) {
     if (reticle) reticle.classList.toggle('hide', !on || G.mode !== 'playing');
   }
 
-  async function enable3D() {
-    if (r3d || viewFailed) return !!r3d;
+  // enable3D must be safe to call from several places at once (boot reads the stored preference
+  // and setView can run in the same tick). Without the in-flight guard each caller awaited the
+  // import independently and built its own WebGLRenderer, leaking a GL context per duplicate.
+  let enabling = null;
+  function enable3D() {
+    if (r3d && r3d.R3 && r3d.R3.ok) return Promise.resolve(true);
+    // a disposed renderer (tab context lost, or an explicit teardown) must not be treated as live
+    r3d = null;
+    if (viewFailed || !canGL) return Promise.resolve(false);
+    if (enabling) return enabling;
+    enabling = _enable3D().finally(() => { enabling = null; });
+    return enabling;
+  }
+
+  async function _enable3D() {
     try {
       const mod = await import('./render3d.js');
       if (!mod.webglAvailable()) { viewFailed = true; return false; }
@@ -78,6 +119,7 @@ export function boot(canvas) {
       if (!mod.init(gl3d)) { viewFailed = true; return false; }
       r3d = mod;
       rebuildArena();
+      input.setSurface(gl3d);
       return true;
     } catch (e) {
       console.warn('3D unavailable, staying in top-down mode:', e && e.message);
@@ -124,6 +166,7 @@ export function boot(canvas) {
     G.view = '2d';
     input.threeD = false;
     input.exitLock();
+    input.setSurface(canvas);
     writePref('dz-view', '2d');
     applyViewClass();
     resize();
@@ -236,6 +279,7 @@ export function boot(canvas) {
     resetWaves();
     G.score = 0; G.kills = 0; G.streak = 0; G.streakTimer = 0; G.runTime = 0;
     G.flash = 0; G.timeScale = 1; G.deathT = 0; G.levelUpChoices = null;
+    G.headshots = 0;
     G.mode = 'playing';
     hideMenu(); hideCards(); showPause(false);
     startWave(1);
@@ -255,10 +299,14 @@ export function boot(canvas) {
 
   function togglePause() {
     if (G.mode === 'playing') { G.mode = 'paused'; showPause(true); audio.ui(false); }
-    else if (G.mode === 'paused') { G.mode = 'playing'; showPause(false); audio.ui(true); }
+    else if (G.mode === 'paused') {
+      G.mode = 'playing'; showPause(false); audio.ui(true);
+      if (G.view === '3d' && !input.touch) input.requestLock();
+    }
   }
 
   function hidePauseToMenu() {
+    input.exitLock();
     showPause(false);
     hideCards();
     audio.stopMusic();
@@ -287,6 +335,7 @@ export function boot(canvas) {
   function setMuted(m) { audio.setMuted(m); setMuteIcon(m); }
 
   function openLevelUp() {
+    input.exitLock();
     G.mode = 'levelup';
     const choices = rollChoices(3);
     G.levelUpChoices = choices.map((c) => c.id);
@@ -297,6 +346,7 @@ export function boot(canvas) {
   }
 
   function gameOver() {
+    input.exitLock();
     hideCards();
     audio.stopMusic();
     const p = G.player;
@@ -487,9 +537,16 @@ export function boot(canvas) {
     pick: pickUpgrade, pause: togglePause, openLevelUp, gameOver, menu: hidePauseToMenu,
     spawn: spawnZombie,
     get size() { return { cssW, cssH, dpr }; },
-    destroy() { cancelAnimationFrame(raf); },
+    canvas,
+    destroy() {
+      cancelAnimationFrame(raf);
+      if (r3d) r3d.dispose();
+      r3d = null;
+      instance = null;
+    },
   };
   window.__dz = api;
+  instance = api;
   return api;
 }
 
