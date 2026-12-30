@@ -179,6 +179,10 @@ const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const boxGeo = () => UNIT_BOX;
 const SHADOW_GEO = new THREE.CircleGeometry(1, 10);
 const SHADOW_MAT = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.34, depthWrite: false });
+// animateZombie runs for every zombie on every frame, so the colours it blends toward have to be
+// constants: constructing two THREE.Color objects per zombie per frame is thousands of allocations
+const FLASH_WHITE = new THREE.Color(0xffffff);
+const HUNT_EMISSIVE = new THREE.Color(0x5a1414);
 
 /**
  * One group per zombie, six scaled boxes. Materials are per-zombie so a hit can flash the
@@ -278,10 +282,10 @@ export function animateZombie(group, z, time) {
   // hit flash + burning glow, both driven through the single shared body material
   const flash = clamp(z.flash * 6, 0, 1);
   const burn = z.burn > 0 ? 0.45 + 0.25 * Math.sin(time * 20) : 0;
-  mat.color.copy(base).lerp(new THREE.Color(0xffffff), flash * 0.85);
+  mat.color.copy(base).lerp(FLASH_WHITE, flash * 0.85);
   mat.emissive.setRGB(burn * 0.9, burn * 0.35, burn * 0.05);
 
-  if (z.hunt) mat.emissive.lerp(new THREE.Color(0x5a1414), 0.5);
+  if (z.hunt) mat.emissive.lerp(HUNT_EMISSIVE, 0.5);
   return group;
 }
 

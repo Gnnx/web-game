@@ -140,6 +140,35 @@ else if (Math.abs(afterSwap.visible - withBoth.visible) > 2) {
   fail(`hiding a culled zombie must un-hide the one that took its place (${withBoth.visible} -> ${afterSwap.visible} visible)`);
 }
 
+// ---------------- the frame loop must not churn maths objects
+{
+  const { alloc } = await import('./fake-three.mjs');
+  const snap = () => ({ ...alloc });
+  // (a) steady state: an established horde, nothing being created
+  for (const z of G.zombies) z.hp = Math.max(z.hp, 20);
+  const a0 = snap();
+  for (let f = 0; f < 120; f++) r3d.renderFrame(1 / 60, G.look);
+  const a1 = snap();
+  const steady = ['Vector3', 'Quaternion', 'Matrix4', 'Color'].map((k) => (a1[k] - a0[k]) / 120);
+  console.log(`steady-state allocations/frame with ${G.zombies.length} zombies — ` +
+    ['Vector3', 'Quaternion', 'Matrix4', 'Color'].map((k, i) => `${k}:${steady[i].toFixed(2)}`).join(' '));
+  if (steady.some((v) => v > 0.5)) {
+    fail(`the render loop must not allocate maths objects per frame (${steady.map((v, i) => ['Vector3', 'Quaternion', 'Matrix4', 'Color'][i] + ':' + v.toFixed(2)).join(' ')})`);
+  }
+  // (b) churn: building a body may allocate, but it must stay cheap and bounded per zombie
+  G.zombies.length = 0;
+  for (let i = 0; i < 30; i++) {
+    const z = spawnZombie(i % 3 === 0 ? 'walker' : i % 3 === 1 ? 'runner' : 'boomer', {});
+    z.x = G.player.x + 200 + i * 20; z.y = G.player.y + 60; z.spawnT = 0;
+  }
+  const b0 = snap();
+  for (let f = 0; f < 30; f++) r3d.renderFrame(1 / 60, G.look);
+  const b1 = snap();
+  const perBody = (b1.Color - b0.Color) / 30;
+  console.log(`body build cost — ${perBody.toFixed(1)} Color + ${(b1.Vector3 - b0.Vector3) / 30} Vector3 per zombie`);
+  if (perBody > 24) fail(`building one zombie body should reuse materials, costs ${perBody.toFixed(0)} colours`);
+}
+
 // ---------------- the HUD overlay canvas that composites above the WebGL view
 {
   const { strict } = await import('./browser-stub.mjs');

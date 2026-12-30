@@ -4,6 +4,29 @@ export * from '../js/vendor/three.module.min.js';
 
 export const rendererLog = { created: [], frames: [], disposed: 0 };
 
+/**
+ * Allocation counters for the maths types our render loop would plausibly churn. Only objects
+ * constructed by *our* modules are counted (three's own internals keep using the base classes),
+ * which is exactly what a "no allocation in the frame loop" regression test needs.
+ */
+export const alloc = { Vector3: 0, Quaternion: 0, Matrix4: 0, Color: 0 };
+
+import * as REAL from '../js/vendor/three.module.min.js';
+
+export class Vector3 extends REAL.Vector3 {
+  constructor(...a) { super(...a); alloc.Vector3++; }
+}
+export class Quaternion extends REAL.Quaternion {
+  constructor(...a) { super(...a); alloc.Quaternion++; }
+}
+export class Matrix4 extends REAL.Matrix4 {
+  constructor(...a) { super(...a); alloc.Matrix4++; }
+}
+export class Color extends REAL.Color {
+  constructor(...a) { super(...a); alloc.Color++; }
+}
+
+
 export class WebGLRenderer {
   constructor(params = {}) {
     this.params = params;

@@ -43,6 +43,13 @@ const tmpMat = new THREE.Matrix4();
 const tmpVec = new THREE.Vector3();
 const tmpQuat = new THREE.Quaternion();
 const tmpColor = new THREE.Color();
+// scratch objects for the per-frame sync loops; allocating a Vector3 for every particle, tracer
+// or corpse every frame is thousands of short-lived objects and a guaranteed GC hitch
+const tmpScale = new THREE.Vector3();
+const tmpA = new THREE.Vector3();
+const tmpB = new THREE.Vector3();
+const tmpDir = new THREE.Vector3();
+const tmpMid = new THREE.Vector3();
 
 /**
  * THREE.Color cannot carry alpha and logs a warning every time it is handed an rgba() string
@@ -425,7 +432,8 @@ function syncParticles() {
     else if (p.kind === 'smoke') { sx = sy = sz = size * (2 + (1 - t) * 3); }
     tmpVec.set(p.x * S, Math.max(0.02, h), p.y * S);
     tmpQuat.setFromAxisAngle(AXIS_Z, p.rot || 0);
-    tmpMat.compose(tmpVec, tmpQuat, new THREE.Vector3(sx, sy, sz));
+    tmpScale.set(sx, sy, sz);
+    tmpMat.compose(tmpVec, tmpQuat, tmpScale);
     partMesh.setMatrixAt(k, tmpMat);
     tmpColor.set(cssColor(p.color));
     if (p.kind === 'smoke') tmpColor.multiplyScalar(0.6);
@@ -505,18 +513,19 @@ function syncTracers() {
   let k = 0;
   for (const t of G.tracers) {
     if (k >= VIEW3D.maxTracers) break;
-    const a = new THREE.Vector3(t.x1 * S, t.h1, t.y1 * S);
-    const b = new THREE.Vector3(t.x2 * S, t.h2, t.y2 * S);
-    const dirv = b.clone().sub(a);
+    const a = tmpA.set(t.x1 * S, t.h1, t.y1 * S);
+    const b = tmpB.set(t.x2 * S, t.h2, t.y2 * S);
+    const dirv = tmpDir.subVectors(b, a);
     const len = dirv.length();
     if (len < 0.001) continue;
     const alpha = clamp(t.life / t.max, 0, 1);
     const w = (t.width || 1.4) * 0.012 * alpha;
-    tmpQuat.setFromUnitVectors(AXIS_Z, dirv.clone().normalize());
+    dirv.divideScalar(len);                       // normalize without allocating
+    tmpQuat.setFromUnitVectors(AXIS_Z, dirv);
     tmpMat.compose(
-      a.clone().add(b).multiplyScalar(0.5),
+      tmpMid.addVectors(a, b).multiplyScalar(0.5),
       tmpQuat,
-      new THREE.Vector3(w, w, len)
+      tmpScale.set(w, w, len)
     );
     tracerMesh.setMatrixAt(k, tmpMat);
     tmpColor.set(cssColor(t.color) ).multiplyScalar(alpha);
