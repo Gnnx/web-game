@@ -28,7 +28,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # module.register() in test/render3d.mjs wants a modern runtime; the suites are
+          # verified on the same major version CI uses.
+          node-version: 22
       - name: Run headless checks (import graph, DOM markup, full game simulation)
         run: npm test
 
@@ -40,13 +42,14 @@ jobs:
 
       - name: Stage static bundle
         run: |
-          mkdir -p dist/js
-          cp index.html styles.css dist/
-          cp js/*.js dist/js/
-          touch dist/.nojekyll
-          echo "shipping:"; ls -1 dist dist/js | sed 's/^/  /'
+          # Use the exact build the repo defines, instead of restaging files here. The 3D mode
+          # vendors three.js under js/vendor/, so an ad-hoc `cp js/*.js` silently drops it and the
+          # hosted game falls back to top-down with no error at all.
+          npm run build
+          echo "shipping:"; find dist -type f | sed 's/^/  /' | sort
           # fail loudly if the bundle is missing anything the page references
           test -f dist/index.html && test -f dist/js/main.js
+          test -f dist/js/vendor/three.module.min.js
           node test/bundle.mjs dist
 
       - uses: actions/configure-pages@v5
