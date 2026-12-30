@@ -114,7 +114,19 @@ function halfExtent(size, rot = [0, 0, 0]) {
  *
  * Sorted head-first, then chest, core, legs.
  */
+// The volumes only depend on (type, radius), and the parts never move relative to the body, so
+// building them per call was pure waste: ~8 objects plus a sort per zombie per shot, which is
+// exactly the kind of garbage that turns into stutter on a laptop. Cached per shape; the damage
+// multipliers are the one part that can change at runtime (headshot upgrades), so they are
+// refreshed when, and only when, they actually differ.
+const hitCache = new Map();
+
 export function hitSpheres(z) {
+  const ck = `${z.type}|${z.r}`;
+  const hm = VIEW3D.headshotMul;
+  const cached = hitCache.get(ck);
+  if (cached && cached._headMul === hm) return cached;
+
   const L = zombieParts(z.type, z.r);
   const { R, tall } = L;
   const out = [];
@@ -139,5 +151,7 @@ export function hitSpheres(z) {
   }
 
   out.sort((a, b) => PART_PRIORITY[b.key] - PART_PRIORITY[a.key]);
+  out._headMul = hm;
+  hitCache.set(ck, out);
   return out;
 }

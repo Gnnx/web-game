@@ -64,14 +64,16 @@ export function boot(canvas) {
   const hudCanvas = document.getElementById('hud');
   const hudCtx = hudCanvas && hudCanvas.getContext ? hudCanvas.getContext('2d') : null;
 
-  // pointer lock is the whole first-person feel: losing it mid-run means the mouse is free, so
-  // pause rather than leaving the player firing at whatever was under the cursor
+  // Pointer lock is a bonus, not a precondition. Losing it used to pause the run, which turned a
+  // browser refusal (or one press of Escape) into a trap: the game resumed without the cursor,
+  // and the only way to ask for it again was the view toggle. Now the hint just reappears —
+  // looking and firing keep working through the drag path in input.js, and the next click or
+  // keypress recaptures the pointer automatically.
   input.onLockChange = (locked) => {
     document.body.classList.toggle('locked', locked);
     if (reticle) reticle.classList.toggle('unlocked', !locked);
     const hint = document.getElementById('lock-hint');
     if (hint) hint.classList.toggle('show', !locked && G.view === '3d' && G.mode === 'playing' && !input.touch);
-    if (!locked && G.mode === 'playing' && G.view === '3d' && !input.touch) togglePause();
   };
 
   function readPref(key, fallback) {
@@ -130,10 +132,9 @@ export function boot(canvas) {
 
   function sizeGL() {
     const d = clamp(window.devicePixelRatio || 1, 1, 2);
-    if (gl3d) {
-      gl3d.width = Math.round(cssW * d);
-      gl3d.height = Math.round(cssH * d);
-    }
+    // deliberately NOT sizing gl3d here: renderer.setSize() owns that canvas' drawing buffer, and
+    // resizing the element behind three.js would leave its viewport cached at the old dimensions.
+    // render3d.resize() runs right after this in resize().
     // the HUD overlay shares the display-buffer resolution so text stays crisp
     if (hudCanvas) {
       hudCanvas.width = Math.round(cssW * d);
@@ -155,6 +156,7 @@ export function boot(canvas) {
         if (!ok) { toast('3D not available here'); G.view = '2d'; applyViewClass(); return; }
         G.view = '3d';
         input.threeD = true;
+        input.wantLock = G.mode === 'playing' && !input.touch;
         writePref('dz-view', '3d');
         applyViewClass();
         resize();
@@ -165,6 +167,7 @@ export function boot(canvas) {
     }
     G.view = '2d';
     input.threeD = false;
+    input.wantLock = false;
     input.exitLock();
     input.setSurface(canvas);
     writePref('dz-view', '2d');
@@ -221,6 +224,9 @@ export function boot(canvas) {
       if (ok) { G.view = '3d'; input.threeD = true; }
       applyViewClass();
       resize();
+      // three.js loads asynchronously, so a player who was already in the middle of a run has no
+      // idea that first-person only just came up — ask for the cursor as soon as it is legal
+      if (ok && G.mode === 'playing' && !input.touch) { input.wantLock = true; input.requestLock(); }
     });
   }
   applyViewClass();
@@ -286,6 +292,9 @@ export function boot(canvas) {
     // a little starting loot so the first wave has cover and options
     dropStarterLoot();
     audio.intensity = 1;
+    // still inside the click that started the run: the only moment the browser is guaranteed to
+    // hand over the mouse, so first-person is controllable on the very first frame
+    if (G.view === '3d' && !input.touch) { input.wantLock = true; input.requestLock(); }
   }
 
   function dropStarterLoot() {
@@ -301,7 +310,7 @@ export function boot(canvas) {
     if (G.mode === 'playing') { G.mode = 'paused'; showPause(true); audio.ui(false); }
     else if (G.mode === 'paused') {
       G.mode = 'playing'; showPause(false); audio.ui(true);
-      if (G.view === '3d' && !input.touch) input.requestLock();
+      if (G.view === '3d' && !input.touch) { input.wantLock = true; input.requestLock(); }
     }
   }
 
@@ -328,7 +337,10 @@ export function boot(canvas) {
     } else {
       hideCards();
       G.levelUpChoices = null;
-      if (G.mode === 'levelup') G.mode = 'playing';
+      if (G.mode === 'levelup') {
+        G.mode = 'playing';
+        if (G.view === '3d' && !input.touch) { input.wantLock = true; input.requestLock(); }
+      }
     }
   }
 
@@ -502,9 +514,18 @@ export function boot(canvas) {
     // mouse-look is sampled once per frame (not per fixed step) so the accumulated deltas are
     // never split or dropped across substeps
     const in3d = G.view === '3d' && !!r3d;
+    // the gesture listeners in input.js may only grab the cursor while a run is actually playable:
+    // never over the menu, the pause screen or the upgrade cards, where the pointer is needed
+    input.wantLock = in3d && G.mode === 'playing' && !input.touch;
     if (in3d && G.mode === 'playing') {
       const l = input.takeLook(VIEW3D.lookSens, VIEW3D.touchLookSens);
-      G.look.yaw = normAngle(G.look.yaw - l.dx);
+      // yaw increases from +x toward +z, and the camera maps that to a right-hand turn
+      // (viewDir(yaw) + epsilon turns toward forward x up), so a mouse move to the RIGHT must
+      // ADD to yaw. It used to subtract, which made every horizontal turn mirrored.
+      // Pitch is the opposite case: viewDir uses +sin(pitch) for world up and the camera rotation
+      // uses +rotation.x, so a mouse move DOWN (dy > 0) must SUBTRACT to look down. That one was
+      // already correct and must not be flipped along with yaw.
+      G.look.yaw = normAngle(G.look.yaw + l.dx);
       G.look.pitch = clampPitch(G.look.pitch - l.dy, VIEW3D.pitchLimit);
       G.look.dx = l.dx; G.look.dy = l.dy;
       if (playerRef) playerRef.aim = G.look.yaw;

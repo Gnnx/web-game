@@ -80,12 +80,27 @@ ok(ground, 'textured ground plane missing');
 ok(Math.abs(ground.position.x - fakeWorld.w * S / 2) < 1e-6, 'ground must be centred on the arena');
 ok(ground.rotation.x < -1.5, 'ground must lie flat');
 
-// lights that actually matter for readability
+// Lights that matter for readability, within a hard budget. The bound is a rendering constraint,
+// not an art decision: a forward renderer evaluates every light in the scene for every fragment of
+// every lit material, so lights are a whole-screen cost regardless of range or intensity. This
+// used to be one PointLight per lamp post (6) and first-person could not hold a frame rate on
+// integrated GPUs; now the lamps share a small pool that render3d parks on the nearest ones.
 const lights = [];
 arena.group.traverse((o) => { if (o.isLight) lights.push(o); });
-ok(lights.length >= 8, `arena needs ambient + directional + lamp lights, got ${lights.length}`);
-ok(lights.filter((l) => l.isPointLight).length === 6, 'each lamp post should carry a point light');
-ok(lights.every((l) => l.intensity > 0), 'no light may have zero intensity');
+const pointLights = lights.filter((l) => l.isPointLight);
+ok(lights.some((l) => l.isHemisphereLight), 'arena needs ambient fill');
+ok(lights.some((l) => l.isDirectionalLight), 'arena needs a key directional light');
+ok(arena.lamps.length === 6, `the arena should still have 6 lamp posts, got ${arena.lamps.length}`);
+ok(pointLights.length >= 1 && pointLights.length <= 3,
+  `the point-light pool must stay bounded at <=3, got ${pointLights.length}`);
+ok(pointLights.length < arena.lamps.length,
+  'lamps must be lit by a pool, not one light per post (each light costs every pixel)');
+ok(pointLights.every((l) => l.parent === arena.group),
+  'pooled lights must be permanent scene members: adding/removing a light recompiles every lit shader');
+ok(pointLights.every((l) => l.isPointLight && l.distance > 0 && l.decay >= 1),
+  'pooled lights need finite range and decay so they do not wash out the arena');
+ok(arena.lamps.every((l) => Number.isFinite(l.x) && Number.isFinite(l.z) && l.bulb),
+  'every lamp needs a position and a bulb mesh for the pool to attach to');
 
 // ------------------------------------------------------- 2. zombie models
 const sharedGeos = new Set();

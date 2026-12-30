@@ -100,7 +100,9 @@ export function makeEl(tag = 'div', id = '') {
     removeEventListener: L.remove,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
     getContext: () => makeCtx(),
-    requestPointerLock: () => true,
+    // counted so a test can prove which element was asked to capture the mouse
+    __lockRequests: 0,
+    requestPointerLock() { this.__lockRequests++; return true; },
     fire: L.emit,
     dispatchEvent: (ev) => { L.emit(ev.type, ev); return true; },
   };
@@ -116,10 +118,20 @@ export function installBrowserStub() {
   for (const id of IDS) registry[id] = makeEl('div', id);
   const store = new Map();
   const WL = listenerBag();
+
+  // A virtual frame clock. `frame(ts)` derives dt from the rAF timestamp, so a test that wants to
+  // exercise the real loop needs timestamps that advance on purpose — that is the only way to
+  // drive mouse-look integration, view-relative movement and the adaptive-quality sampler the way
+  // a browser does. performance.now() follows the same clock so boot's `last` stays consistent.
+  let vnow = Date.now();
+  let rafSeq = 1;
+  const rafQ = new Map();
+  global.__rafQueue = rafQ;
   global.window = {
     devicePixelRatio: 2, innerWidth: 1280, innerHeight: 720,
     addEventListener: WL.add, removeEventListener: WL.remove, dispatchEvent: (ev) => WL.emit(ev.type, ev),
-    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    requestAnimationFrame: (cb) => { const id = rafSeq++; rafQ.set(id, cb); return id; },
+    cancelAnimationFrame: (id) => { rafQ.delete(id); },
     localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, v) },
   };
   const DL = listenerBag();
@@ -132,11 +144,27 @@ export function installBrowserStub() {
   };
   global.__dl = DL;
   global.localStorage = global.window.localStorage;
-  global.performance = { now: () => Date.now() };
+  global.performance = { now: () => vnow };
   global.requestAnimationFrame = global.window.requestAnimationFrame;
   global.cancelAnimationFrame = global.window.cancelAnimationFrame;
   global.HTMLElement = function () {};
-  return { registry, store, canvas: registry.game };
+
+  /** Run n real animation frames, `dtMs` apart. */
+  function flush(n = 1, dtMs = 1000 / 60) {
+    for (let i = 0; i < n; i++) {
+      vnow += dtMs;
+      const due = [...rafQ.values()];
+      rafQ.clear();
+      for (const cb of due) cb(vnow);
+    }
+  }
+
+  return {
+    registry, store, canvas: registry.game, flush,
+    pendingFrames: () => rafQ.size,
+    now: () => vnow,
+    advance: (ms) => { vnow += ms; },
+  };
 }
 
 export function seedRandom(seed) {

@@ -46,16 +46,34 @@ gl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 210, clientY: 105 });
 ok(input.mouse.down === true, 'mousedown on the GL surface should register');
 ok(Math.abs(input.mouse.x - 200) < 1e-6, `GL-relative x, got ${input.mouse.x}`);
 
-// --- pointer lock is only requested in 3D mode, on a real click (count deltas, the earlier
-//     3D-mode click above already requested one)
+// --- pointer lock: 3D only, playable only, and always from a real gesture.
+// `wantLock` is the gate main sets while a run is actually controllable: capturing the pointer
+// behind the upgrade cards or the pause screen would leave the player with no cursor to click.
 input.threeD = false;
 input.mouse.down = false;
 let req0 = gl._requests();
 gl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 210, clientY: 105 });
 ok(gl._requests() === req0, 'top-down mode must not steal the pointer');
 input.threeD = true;
+input.wantLock = false;
+gl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 210, clientY: 105 });
+ok(gl._requests() === req0, 'must not capture the pointer while the run is not playable');
+input.wantLock = true;
 gl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 210, clientY: 105 });
 ok(gl._requests() === req0 + 1, `3D mode should request pointer lock on click, got +${gl._requests() - req0}`);
+
+// --- a gesture that lands anywhere on the page must still capture it. This is what makes the
+//     mouse work the moment 3D comes up: the click no longer has to hit the GL canvas exactly.
+input.locked = false;
+const req1 = gl._requests();
+window.dispatchEvent({ type: 'pointerdown' });
+ok(gl._requests() === req1 + 1, 'any pointerdown should ask for the lock while playing 3D');
+window.dispatchEvent({ type: 'keydown', code: 'KeyW' });
+ok(gl._requests() === req1 + 2, 'a keypress should ask for the lock too');
+input.wantLock = false;
+window.dispatchEvent({ type: 'pointerdown' });
+ok(gl._requests() === req1 + 2, 'and must stop once the run is not playable');
+input.wantLock = true;
 
 // --- setSurface is idempotent and does not double-bind
 const before = input.mouse.x;
@@ -73,18 +91,53 @@ ok(input.mouse.x === 300, 'the GL surface should be inert after switching back')
 top.dispatchEvent({ type: 'mousedown', button: 0, clientX: 610, clientY: 105 });
 ok(input.mouse.x === 600, 'the 2D surface should be live again');
 
-// --- fire intent: locked pointer for 3D, plain button for 2D
+// --- fire intent: the button means fire in either view.
+// Pointer lock used to be a precondition for shooting in 3D, so a browser that refused the lock
+// (no recent gesture, a denied request, an embedded frame) produced a first-person mode where the
+// mouse did nothing at all. `mouse.down` is only set by a press on the game surface, and pressing
+// a menu/pause/upgrade button never reaches it, so the gate was buying nothing.
 input.threeD = true;
 input.locked = false;
 input.mouse.down = true;
-ok(input.fireHeld === false, 'unlocked 3D mouse must not autofire (the cursor is free, e.g. paused)');
+ok(input.fireHeld === true, 'unlocked 3D mouse down must still fire (the lock is optional)');
 input.locked = true;
 ok(input.fireHeld === true, 'locked 3D mouse down should mean fire');
 input.locked = false;
 input.mouse.down = false;
+window.dispatchEvent({ type: 'mouseup', button: 0 });
+ok(input.fireHeld === false, 'mouseup must stop firing even if the release happens off-canvas');
 input.keys.add('KeyJ');
 ok(input.fireHeld === true, 'keyboard fire should work without pointer lock');
 input.keys.delete('KeyJ');
+
+// --- mouse look must work with no pointer lock at all (drag), and must not jump on press
+input.look.dx = 0; input.look.dy = 0;
+input.setSurface(gl);
+input.mouse.down = false;
+gl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 400, clientY: 300 });
+window.dispatchEvent({ type: 'mousemove', clientX: 400, clientY: 300, buttons: 1 });
+ok(input.look.dx === 0 && input.look.dy === 0, 'pressing without moving must not turn the view');
+window.dispatchEvent({ type: 'mousemove', clientX: 440, clientY: 290, buttons: 1 });
+ok(Math.abs(input.look.dx - 40) < 1e-9, `drag should accumulate look.dx, got ${input.look.dx}`);
+ok(Math.abs(input.look.dy - -10) < 1e-9, `drag should accumulate look.dy, got ${input.look.dy}`);
+const drag = input.takeLook(0.0022, 0.006);
+ok(Math.abs(drag.dx - 40 * 0.0022) < 1e-9, `drag look must be scaled by the mouse sensitivity, got ${drag.dx}`);
+const drained = input.takeLook(0.0022, 0.006);
+ok(drained.dx === 0 && drained.dy === 0, 'drag look must be drained by takeLook too');
+window.dispatchEvent({ type: 'mouseup', button: 0 });
+window.dispatchEvent({ type: 'mousemove', clientX: 700, clientY: 700, buttons: 0 });
+ok(input.look.dx === 0 && input.look.dy === 0, 'moving without the button held must not turn the view');
+input.threeD = false;
+gl.dispatchEvent({ type: 'mousedown', button: 0, clientX: 100, clientY: 100 });
+window.dispatchEvent({ type: 'mousemove', clientX: 160, clientY: 100, buttons: 1 });
+ok(input.look.dx === 0, 'top-down must never drag-look: the mouse aims at a point');
+input.threeD = true;
+
+// --- switching the surface must release a held button (no stuck autofire on a view change)
+input.mouse.down = true;
+input.setSurface(top);
+ok(input.mouse.down === false, 'changing surface must clear a held mouse button');
+input.setSurface(gl);
 
 // --- look deltas accumulate between frames and are consumed once
 input.look.dx = 0; input.look.dy = 0;

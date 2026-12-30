@@ -162,14 +162,29 @@ export function buildArena(scene, obstacles, worldSize) {
     const bulb = new THREE.Mesh(bulbGeo, MAT.lamp);
     bulb.position.set(x, 4.35, z);
     group.add(bulb);
-    const light = new THREE.PointLight(0xffc27a, 2.1, 22, 2);
-    light.position.set(x, 4.1, z);
+    // NOTE: no light per post. A forward renderer evaluates every light in the scene for every
+    // fragment of every lit material, distance and intensity are irrelevant to that cost, so six
+    // lamp lights multiplied the whole screen's shading bill by six — the main reason first-person
+    // crawled on integrated GPUs. The lamp *geometry* stays; the lighting is a small moving pool.
+    lamps.push({ x, z, bulb, seed: Math.random() * 100 });
+  }
+
+  // The pool is created once and never resized: adding or removing a light mid-run changes the
+  // program cache key and forces a shader recompile, i.e. a stutter exactly when the player is
+  // already short on frames. render3d parks these on the lamps nearest the player each frame.
+  const lampLights = [];
+  const pool = Math.max(1, Math.min(lamps.length, VIEW3D.lampLights ?? 3));
+  for (let i = 0; i < pool; i++) {
+    const light = new THREE.PointLight(0xffc27a, 0, VIEW3D.lampRange ?? 22, 2);
+    const at = lamps[Math.min(i, lamps.length - 1)];
+    light.position.set(at.x, 4.1, at.z);
+    light.userData.lamp = i;
     group.add(light);
-    lamps.push({ light, bulb, seed: Math.random() * 100 });
+    lampLights.push(light);
   }
 
   scene.add(group);
-  return { group, lamps, materials: MAT, shared };
+  return { group, lamps, lampLights, materials: MAT, shared };
 }
 
 // ------------------------------------------------------------------ zombies

@@ -16,6 +16,7 @@ export class Input {
     this.touch = false;
     this.threeD = true;              // pointer-lock look vs. absolute mouse aim
     this.locked = false;             // pointer lock engaged?
+    this.wantLock = false;           // main sets this only while a 3D run is actually playable
     this.look = { dx: 0, dy: 0 };    // accumulated since last takeLook()
     this.fireButton = false;         // touch fire pad
     this.onLockChange = null;
@@ -47,6 +48,7 @@ export class Input {
     }
     this._surface = el;
     this.canvas = el;
+    this.mouse.down = false;          // the press belonged to the old surface
     el.addEventListener('mousedown', this._onMouseDown);
     el.addEventListener('contextmenu', this._onContextMenu);
     el.addEventListener('touchstart', this._onTouchStart, { passive: false });
@@ -70,8 +72,11 @@ export class Input {
   }
 
   get fireHeld() {
-    const mouseFire = this.threeD ? (this.locked && this.mouse.down) : this.mouse.down;
-    return mouseFire || this.fireButton || this.keys.has('KeyJ');
+    // `mouse.down` is only ever set by a mousedown that landed on the game surface, so a click
+    // on a menu button can never fire the weapon. It must NOT additionally require pointer lock:
+    // the browser can refuse the lock (no recent gesture, a denied request, an embedded iframe),
+    // and a first-person shooter where the mouse button does nothing is unplayable.
+    return this.mouse.down || this.fireButton || this.keys.has('KeyJ');
   }
 
   takeLook(sens3d, sensTouch) {
@@ -97,7 +102,7 @@ export class Input {
   }
 
   requestLock() {
-    if (!this.threeD || this.locked || this.touch) return;
+    if (!this.threeD || this.locked || this.touch || !this.wantLock) return;
     const el = this.canvas;
     if (el.requestPointerLock) {
       const p = el.requestPointerLock();
@@ -117,8 +122,11 @@ export class Input {
     this.mouse.x = e.clientX - r.left;
     this.mouse.y = e.clientY - r.top;
     this.mouse.down = true;
+    this._drag = { x: e.clientX, y: e.clientY };    // drag-look starts here, so no jump
     if (this.threeD && !this.touch) this.requestLock();
   };
+
+  _drag = null;
 
   _onContextMenu = (e) => e.preventDefault();
 
@@ -188,8 +196,29 @@ export class Input {
 
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === this.canvas;
+      if (!this.locked) this._drag = null;
       if (this.onLockChange) this.onLockChange(this.locked);
     });
+    // a refused request must leave the input layer coherent (locked=false, drag-look still works)
+    document.addEventListener('pointerlockerror', () => {
+      this.locked = false;
+      if (this.onLockChange) this.onLockChange(false);
+    });
+
+    // requestPointerLock needs *transient activation*: it is only honoured from inside a fresh
+    // click/keypress. Listening on window (capture, so nothing has to be the target) means the
+    // first gesture anywhere on the page — a HUD button, the wave banner, the canvas itself — is
+    // enough to capture the mouse, instead of requiring the player to discover that only one
+    // specific element answers.
+    const ask = (e) => {
+      if (!this.wantLock) return;
+      // Escape is the browser's own "give the cursor back" key: re-asking in the same breath would
+      // fight the player (and Chrome refuses it for a moment afterwards anyway). Tab moves focus.
+      if (e && (e.code === 'Escape' || e.code === 'KeyP' || e.code === 'Tab' || e.repeat)) return;
+      this.requestLock();
+    };
+    window.addEventListener('pointerdown', ask, true);
+    window.addEventListener('keydown', ask, true);
 
     const rect = () => this.canvas.getBoundingClientRect();
 
@@ -201,9 +230,19 @@ export class Input {
         const r = rect();
         this.mouse.x = e.clientX - r.left;
         this.mouse.y = e.clientY - r.top;
+        // Pointer lock is the nice path, never a requirement: with the button held we turn the
+        // view from the drag itself. Without this the mouse is completely dead until the browser
+        // grants the lock, which is what makes 3D feel like it "does not work" on entry.
+        if (this.threeD && !this.touch && this._drag && (e.buttons & 1)) {
+          this.look.dx += e.clientX - this._drag.x;
+          this.look.dy += e.clientY - this._drag.y;
+          this._drag = { x: e.clientX, y: e.clientY };
+        }
       }
     });
-    window.addEventListener('mouseup', (e) => { if (e.button === 0) this.mouse.down = false; });
+    window.addEventListener('mouseup', (e) => {
+      if (e.button === 0) { this.mouse.down = false; this._drag = null; }
+    });
     window.addEventListener('wheel', (e) => { this.wheel += Math.sign(e.deltaY); }, { passive: true });
   }
 }

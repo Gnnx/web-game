@@ -39,6 +39,62 @@ let bloodPool = [];
 let zbullets = [];
 let fogBase = null;
 let shakeT = 0;
+
+/**
+ * Adaptive quality. Nothing measured headless can predict a player's GPU, so the renderer watches
+ * the frame times it is actually given and buys back performance with pixels first, lights second.
+ * A tier change is the only moment the light count moves, because adding or removing a light
+ * rebuilds every lit material's shader: that one hitch is worth paying for, but paying it once per
+ * cooldown instead of every frame. Hence a fixed pool that only changes size here, plus a cooldown
+ * in both directions so the ladder cannot hunt around a threshold.
+ */
+const TIERS = [
+  { pr: 1.75, lights: 3 },   // 0: everything
+  { pr: 1.2, lights: 3 },    // 1: fewer pixels, same look
+  { pr: 1.0, lights: 2 },    // 2: native pixels, one lamp
+  { pr: 0.75, lights: 2 },   // 3: render below native
+  { pr: 0.6, lights: 1 },    // 4: survival
+];
+const quality = { tier: 0, lights: TIERS[0].lights, pr: TIERS[0].pr, locked: false, avg: 0, frames: 0, cool: 0 };
+
+function applyQuality() {
+  const t = TIERS[quality.tier];
+  quality.lights = t.lights;
+  quality.pr = t.pr;
+  const dpr = Math.min(window.devicePixelRatio || 1, VIEW3D.maxPixelRatio ?? 1.75, t.pr);
+  R3.renderer.setPixelRatio(dpr);
+  resize();
+}
+
+/** @returns {boolean} true when the tier changed (the caller can skip a frame of new work) */
+function autoQuality(dt) {
+  if (quality.locked || VIEW3D.autoQuality === false) return false;
+  quality.frames++;
+  if (quality.frames < 45) return false;            // ignore load/compile hitching
+  const d = Math.min(Math.max(dt, 0), 0.25);
+  quality.avg += (d - quality.avg) * (quality.avg ? 0.06 : 1);
+  if (quality.cool > 0) { quality.cool -= d; return false; }
+  let next = quality.tier;
+  if (quality.avg > 0.024) next = quality.tier + 1;         // under ~42 fps: shed work
+  else if (quality.avg < 0.0132) next = quality.tier - 1;   // over ~75 fps: give it back
+  if (next === quality.tier || next < 0 || next >= TIERS.length) return false;
+  const down = next > quality.tier;
+  quality.tier = next;
+  quality.cool = down ? 2.5 : 6;                            // climb back slowly
+  quality.avg = 0;
+  applyQuality();
+  return true;
+}
+
+export function getQuality() { return { ...quality, tiers: TIERS.length }; }
+/** lock the ladder from the outside (settings UI, or a device known to be fast) */
+export function setQualityLock(on, tier) {
+  quality.locked = !!on;
+  if (tier !== undefined && R3.ok) {
+    quality.tier = Math.max(0, Math.min(TIERS.length - 1, tier | 0));
+    applyQuality();
+  }
+}
 const tmpMat = new THREE.Matrix4();
 const tmpVec = new THREE.Vector3();
 const tmpQuat = new THREE.Quaternion();
@@ -94,7 +150,7 @@ export function init(target) {
   } catch (e) {
     return false;
   }
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, VIEW3D.maxPixelRatio ?? 1.75));
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, VIEW3D.maxPixelRatio ?? 1.75, TIERS[0].pr));
   renderer.setClearColor(0x070a0e, 1);
 
   const scene = new THREE.Scene();
@@ -235,6 +291,7 @@ export function renderFrame(dt, look) {
   const p = G.player;
   if (!p) return;
 
+  autoQuality(dt);
   decayShake(dt);
   updateCamera(dt, look, p);
   syncZombies();
@@ -476,7 +533,13 @@ function syncDamageTexts() {
   let need = 0;
   for (const t of G.dmgTexts) need += Math.min(4, String(Math.round(t.value ?? t.text)).length);
   while (digitPool.length < need) {
-    const spr = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthWrite: false, depthTest: false }));
+    // The map has to exist at construction time. Assigning `.map` to a material that had none
+    // changes the program cache key, and the obvious workaround — `material.needsUpdate = true`
+    // per sprite per frame — makes three.js rebuild that key and re-upload the uniforms dozens of
+    // times a second, which reads as stutter on a weak GPU.
+    const spr = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: texes[0], transparent: true, depthWrite: false, depthTest: false,
+    }));
     spr.visible = false;
     R3.scene.add(spr);
     digitPool.push(spr);
@@ -497,7 +560,6 @@ function syncDamageTexts() {
       spr.material.map = texes[+digits[d]];
       spr.material.opacity = alpha;
       spr.material.color.set(t.color || '#ffffff');
-      spr.material.needsUpdate = true;
       spr.scale.set(scale * 0.62, scale, 1);
       spr.position.set(
         t.x * S + (d - (total - 1) / 2) * scale * 0.5,
@@ -618,12 +680,57 @@ function syncAtmosphere(dt, p) {
     lerp(0.08, 0.02, hurt)
   );
 
-  // lamp flicker
-  for (const l of R3.arena.lamps) {
-    const f = 0.72 + 0.28 * Math.sin(G.time * (5 + l.seed) + l.seed * 9) * (Math.random() < 0.02 ? 0.2 : 1);
-    l.light.intensity = 2.1 * f;
-    l.bulb.material.color.setRGB(1, 0.85 * f + 0.1, 0.6 * f + 0.05);
+  syncLamps(dt, p);
+}
+
+// bounded nearest-k scratch, filled once per frame without allocating
+const lampBest = new Int32Array(8);
+const lampDist = new Float64Array(8);
+
+/**
+ * Park the light pool on the lamps the player can actually use.
+ *
+ * Two reasons this is not just "one light per lamp post": a forward renderer pays for every light
+ * on every fragment, so the light count is a whole-screen cost, and the pool size must stay fixed
+ * because changing it recompiles the material shaders. A pooled light that changes owner fades out
+ * first, so reassignment never teleports a lamp across the arena.
+ */
+function syncLamps(dt, p) {
+  const arena = R3.arena;
+  const lights = arena?.lampLights;
+  const lamps = arena?.lamps;
+  if (!lights || !lights.length || !lamps || !lamps.length) return;
+  const k = Math.min(lights.length, lamps.length, quality.lights);
+  const px = p.x * S, pz = p.y * S;
+  for (let j = 0; j < k; j++) { lampBest[j] = -1; lampDist[j] = Infinity; }
+  for (let i = 0; i < lamps.length; i++) {
+    const l = lamps[i];
+    const d = Math.hypot(l.x - px, l.z - pz);
+    let j = k - 1;
+    while (j > 0 && d < lampDist[j - 1]) { lampDist[j] = lampDist[j - 1]; lampBest[j] = lampBest[j - 1]; j--; }
+    if (d < lampDist[j]) { lampDist[j] = d; lampBest[j] = i; }
   }
+  for (let j = 0; j < lights.length; j++) {
+    const light = lights[j];
+    const lit = j < k;
+    const want = lit ? lampBest[j] : -1;
+    const cur = light.userData.lamp;
+    if (cur !== want && light.intensity > 0.2) {
+      light.intensity *= Math.exp(-14 * dt);       // fade the outgoing lamp before it moves
+      continue;
+    }
+    if (want < 0) { light.visible = lit; light.intensity = 0; continue; }
+    const l = lamps[want];
+    light.visible = true;
+    if (cur !== want) {
+      light.userData.lamp = want;
+      light.position.set(l.x, 4.1, l.z);
+    }
+    const f = 0.72 + 0.28 * Math.sin(G.time * (5 + l.seed) + l.seed * 9) * (Math.random() < 0.02 ? 0.2 : 1);
+    light.intensity = (2.1 * f) * (j === 0 ? 1 : 0.85);
+  }
+  // the bulb surfaces share one material, so flickering them per lamp was 6 writes to the same
+  // colour for 1 visual result; the point lights carry the flicker now
 }
 
 // ---------------------------------------------------------------- teardown
